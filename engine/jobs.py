@@ -903,21 +903,46 @@ TOKEN = re.compile(r"[0-9a-f]{16,}")
 CATEGORY_STOP = {"store", "shop", "service", "services", "company", "center", "centre", "agency",
                  "office", "business", "and", "the", "for", "with"}
 TAG_RE = re.compile(r"<(script|style)\b[^>]{0,1000}>.{0,200000}?</\1>|<[^>]{0,2000}>", re.I | re.S)
+_AR_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+_AR_DIACRITICS = re.compile(r"[\u064B-\u065F\u0670\u0640]")
+_AR_ALEF = str.maketrans("أإآ", "ااا")
+_BILINGUAL_STEMS = {
+    "dent": {"عياد", "اسنا", "طبيب"}, "clin": {"عياد", "مركز", "طبيب"},
+    "rest": {"مطعم", "ماكو", "مطبخ"}, "cafe": {"مقهى", "كافي", "قهوة"},
+    "hote": {"فندق", "شقق", "اقام"}, "gues": {"نزل", "ضياف", "فندق"},
+    "scho": {"مدرس", "معهد", "اكاد", "تعلي"}, "lang": {"لغات", "تعلي", "معهد"},
+    "beau": {"تجمي", "صالو", "سبا"}, "plum": {"سباك", "صيان"},
+}
+
+
+def _norm_ar(s):
+    return _AR_DIACRITICS.sub("", (s or "").translate(_AR_DIGITS).translate(_AR_ALEF))
 
 
 def owns_site(page, row):
     """False only when the homepage plainly belongs to someone else; True when unsure (no page, under
     200 characters of text, or a row with neither a phone nor a category)."""
     page = (page or "")[:400_000]
-    text = " ".join(html.unescape(TAG_RE.sub(" ", page)).split()).lower()
+    text = _norm_ar(" ".join(html.unescape(TAG_RE.sub(" ", page)).split()).lower())
     if len(text) < 200:
         return True
-    digits = re.sub(r"\D", "", row.get("phone") or "")
-    stems = {w[:4] for w in re.findall(r"[^\W\d_]{4,}", (row.get("category") or "").lower())
-             if w not in CATEGORY_STOP}
+    digits = re.sub(r"\D", "", (row.get("phone") or "").translate(_AR_DIGITS))
+    cat_norm = _norm_ar((row.get("category") or "").lower())
+    stems = set()
+    for w in re.findall(r"[^\W\d_]{3,}", cat_norm):
+        if w in CATEGORY_STOP:
+            continue
+        w_clean = w[2:] if w.startswith("ال") and len(w) >= 5 else w
+        if len(w_clean) >= 4:
+            st = w_clean[:4]
+            stems.add(st)
+            stems.update(_BILINGUAL_STEMS.get(st, ()))
+        elif any("\u0600" <= c <= "\u06FF" for c in w_clean) and len(w_clean) >= 3:
+            stems.add(w_clean)
     if len(digits) < 7 and not stems:
         return True
-    return (len(digits) >= 7 and digits[-7:] in re.sub(r"\D", "", page)) or any(s in text for s in stems)
+    page_digits = re.sub(r"\D", "", page.translate(_AR_DIGITS))
+    return (len(digits) >= 7 and digits[-7:] in page_digits) or any(s in text for s in stems)
 
 
 def junk_domain(dom, junk=JUNK_DOMAIN):
@@ -986,15 +1011,43 @@ def _public_host(host):
 _FETCH = threading.local()  # per thread: the hard-stop timer of the connection in progress
 
 
-def _public_connection(address, *args, **kwargs):
-    """create_connection that refuses a private peer: catches a DNS answer that changed (rebinding).
+def _public_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
+    """create_connection that resolves once and refuses any non-public address before connecting:
+    catches a DNS answer that changed (rebinding) without completing a TCP handshake to a private peer.
     The socket also gets a hard deadline (SITE_HARD s): its timeout is per read, so a website that
     drips a byte at a time would otherwise hold a crawl thread, and the engine's exit, for days."""
-    sock = socket.create_connection(address, *args, **kwargs)
-    if not _public_ip(sock.getpeername()[0]):
-        sock.close()
-        raise OSError("refused a non-public address")
-    return sock
+    host, port = address
+    infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    if not infos:
+        raise OSError("getaddrinfo returns an empty list")
+    for info in infos:
+        peer = info[4][0]
+        if not _public_ip(peer):
+            raise OSError(f"refused a non-public address {peer}")
+    err = None
+    for af, socktype, proto, _, sa in infos:
+        sock = None
+        try:
+            sock = socket.socket(af, socktype, proto)
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sa)
+            if not _public_ip(sock.getpeername()[0]):
+                sock.close()
+                raise OSError("refused a non-public address")
+            return sock
+        except OSError as exc:
+            err = exc
+            if sock is not None:
+                sock.close()
+    if err is not None:
+        try:
+            raise err
+        finally:
+            err = None
+    raise OSError("getaddrinfo returns an empty list")
 
 
 def _hard_stop(conn):
@@ -1050,14 +1103,21 @@ def _read_capped(resp, cap, seconds):
 
 
 def ascii_url(url):
-    """The URL with a non-ASCII path or query percent-encoded: http.client refuses to send them raw."""
+    """The URL with an IDN host punycoded and a non-ASCII path or query percent-encoded."""
     try:
         p = urllib.parse.urlsplit(url)
-        if p.path.isascii() and p.query.isascii():
+        netloc = p.netloc
+        host = p.hostname
+        if host and not host.isascii():
+            host_ascii = host.encode("idna").decode("ascii")
+            userinfo = netloc.rsplit("@", 1)[0] + "@" if "@" in netloc else ""
+            port = f":{p.port}" if p.port is not None else ""
+            netloc = f"{userinfo}{host_ascii}{port}"
+        if netloc == p.netloc and p.path.isascii() and p.query.isascii():
             return url
-        return urllib.parse.urlunsplit((p.scheme, p.netloc, urllib.parse.quote(p.path, safe="/%:@&=+$,;~!*'()"),
+        return urllib.parse.urlunsplit((p.scheme, netloc, urllib.parse.quote(p.path, safe="/%:@&=+$,;~!*'()"),
                                         urllib.parse.quote(p.query, safe="=&%+/?:@;,!*'()$"), ""))
-    except ValueError:
+    except (ValueError, UnicodeError):
         return url
 
 

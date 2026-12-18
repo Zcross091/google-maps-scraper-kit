@@ -413,15 +413,32 @@ class Emails(unittest.TestCase):
 
     def test_private_peer_and_redirect_refused(self):
         srv = socket.socket()
-        srv.bind(("127.0.0.1", 0))
-        srv.listen(1)
-        with self.assertRaisesRegex(OSError, "non-public"):
-            jobs._public_connection(srv.getsockname())
-        srv.close()
+        try:
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(1)
+            srv.settimeout(0.15)
+            with self.assertRaisesRegex(OSError, "non-public"):
+                jobs._public_connection(srv.getsockname())
+            with self.assertRaises(socket.timeout):
+                srv.accept()
+        finally:
+            srv.close()
         import urllib.request
         req = urllib.request.Request("https://example.com/")
         self.assertIsNone(jobs._Redirects().redirect_request(req, None, 302, "Found", {}, "http://127.0.0.1:8080/api/v1/jobs"))
         self.assertIsNone(jobs._Redirects().redirect_request(req, None, 302, "Found", {}, "http://169.254.169.254/"))
+
+    def test_public_connection_rejects_dual_homed_before_socket(self):
+        import unittest.mock
+        dual = [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 80)),
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", 80)),
+        ]
+        with unittest.mock.patch.object(jobs.socket, "getaddrinfo", return_value=dual), \
+             unittest.mock.patch.object(jobs.socket, "socket") as mock_socket:
+            with self.assertRaisesRegex(OSError, "non-public"):
+                jobs._public_connection(("example.com", 80))
+            mock_socket.assert_not_called()
 
 
 class Server(Fakes):
@@ -1195,7 +1212,8 @@ class Websites(unittest.TestCase):
         import scrape  # the same rule as the script (owns_site in both files)
         self.assertEqual((jobs.CATEGORY_STOP, jobs.TAG_RE.pattern), (scrape._CATEGORY_STOP, scrape._TAG_RE.pattern))
         ok = "We fix leaks fast across Austin with upfront prices and same-day visits. " * 4
-        for page in (bank, ok + " plumbing", ok + " 512-890-2933", ok, "", "<p>short</p>"):
+        ar_ok = ("نقدم خدماتنا المميزة في مسقط وسلطنة عمان بأعلى معايير الجودة والاحترافية على مدار الساعة. " * 4) + " ٥١٢-٨٩٠-٢٩٣٣"
+        for page in (bank, ok + " plumbing", ok + " 512-890-2933", ar_ok, ok, "", "<p>short</p>"):
             self.assertEqual(jobs.owns_site(page, rows[0]), scrape.owns_site(page, rows[0]), page[:40])
 
     def test_mx_answers(self):
@@ -1697,6 +1715,10 @@ class AuditGuards(unittest.TestCase):
     def test_ascii_url_encodes_non_ascii_path(self):
         self.assertEqual(jobs.ascii_url("http://h/\u043a?q=\u00e4"), "http://h/%D0%BA?q=%C3%A4")
         self.assertEqual(jobs.ascii_url("http://h/plain?x=1"), "http://h/plain?x=1")
+        self.assertEqual(jobs.ascii_url("https://موقع.عمان/تواصل"), "https://xn--4gbrim.xn--mgb9awbf/%D8%AA%D9%88%D8%A7%D8%B5%D9%84")
+        self.assertEqual(jobs.ascii_url("https://user:pass@موقع.عمان:8443/تواصل"), "https://user:pass@xn--4gbrim.xn--mgb9awbf:8443/%D8%AA%D9%88%D8%A7%D8%B5%D9%84")
+        self.assertEqual(jobs.ascii_url("http://[::1]:8080/x"), "http://[::1]:8080/x")
+        self.assertEqual(jobs.ascii_url("http://ü@[::1]:8080/x"), "http://ü@[::1]:8080/x")
 
     def test_read_capped_stops_at_the_deadline(self):
         """A real dripping socket, with no hard stop: read1 lets the deadline check run between bytes."""

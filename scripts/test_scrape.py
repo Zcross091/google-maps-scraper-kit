@@ -334,6 +334,28 @@ class ExtractEmails(unittest.TestCase):
 
 
 class PublicHostGuard(unittest.TestCase):
+    def test_public_connection_refuses_before_tcp_handshake_and_dual_homed(self):
+        srv = socket.socket()
+        try:
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(1)
+            srv.settimeout(0.15)
+            with self.assertRaisesRegex(OSError, "non-public"):
+                scrape._public_connection(srv.getsockname())
+            with self.assertRaises(socket.timeout):
+                srv.accept()
+        finally:
+            srv.close()
+        dual = [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 80)),
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", 80)),
+        ]
+        with mock.patch.object(scrape.socket, "getaddrinfo", return_value=dual), \
+             mock.patch.object(scrape.socket, "socket") as mock_socket:
+            with self.assertRaisesRegex(OSError, "non-public"):
+                scrape._public_connection(("example.com", 80))
+            mock_socket.assert_not_called()
+
     def test_private_addresses_blocked(self):
         for host in ("localhost", "127.0.0.1", "10.0.0.5", "192.168.1.1", "169.254.169.254", "::1", ""):
             self.assertFalse(scrape._is_public_host(host), host)
@@ -484,6 +506,12 @@ class OwnsSite(unittest.TestCase):
         self.assertTrue(scrape.owns_site(f"<p>{filler} Drain and plumbing repair.</p>", PLUMBER_ROW))
         self.assertTrue(scrape.owns_site(f'<p>{filler}</p><a href="tel:+15128902933">Call</a>', PLUMBER_ROW))
         self.assertTrue(scrape.owns_site(f"<p>{filler} Call 512.890.2933</p>", PLUMBER_ROW))
+
+    def test_arabic_eastern_digits_and_bilingual_stems_keep_the_site(self):
+        ar_filler = "نقدم خدماتنا المميزة في مسقط وسلطنة عمان بأعلى معايير الجودة والاحترافية على مدار الساعة. " * 4
+        self.assertTrue(scrape.owns_site(f"<p>{ar_filler} اتصل بنا: ٥١٢.٨٩٠.٢٩٣٣</p>", PLUMBER_ROW))
+        self.assertTrue(scrape.owns_site(f"<p>{ar_filler} عِيَادَةُ الأَسْنَانِ التخصصية</p>",
+                                         {"website": "https://clinic.om", "phone": "+968 24 000000", "category": "Dental clinic"}))
 
     def test_unsure_keeps_the_site(self):
         self.assertTrue(scrape.owns_site("", PLUMBER_ROW))
@@ -1293,6 +1321,10 @@ class AuditGuards(unittest.TestCase):
 
     def test_non_ascii_path_is_percent_encoded(self):
         self.assertEqual(scrape._ascii_url("http://h/\u043a?q=\u00e4"), "http://h/%D0%BA?q=%C3%A4")
+        self.assertEqual(scrape._ascii_url("https://موقع.عمان/تواصل"), "https://xn--4gbrim.xn--mgb9awbf/%D8%AA%D9%88%D8%A7%D8%B5%D9%84")
+        self.assertEqual(scrape._ascii_url("https://user:pass@موقع.عمان:8443/تواصل"), "https://user:pass@xn--4gbrim.xn--mgb9awbf:8443/%D8%AA%D9%88%D8%A7%D8%B5%D9%84")
+        self.assertEqual(scrape._ascii_url("http://[::1]:8080/x"), "http://[::1]:8080/x")
+        self.assertEqual(scrape._ascii_url("http://ü@[::1]:8080/x"), "http://ü@[::1]:8080/x")
 
     def test_hostile_pages_do_not_stall_the_regexes(self):
         t = time.monotonic()
