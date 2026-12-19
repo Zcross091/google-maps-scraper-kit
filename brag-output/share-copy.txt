@@ -1,0 +1,3 @@
+Google Maps Scraper Kit runs 100% locally on localhost:8080 with zero API keys or SaaS credits.
+Pick any continent, country, or city across 246 countries, filter to contactable leads, skip duplicates across jobs, and export one deduplicated CSV in a single click — with Web UI, CLI, and a zero-dependency stdio MCP server.
+github.com/Zcross091/google-maps-scraper-kit

@@ -20,3 +20,6 @@ Thumbs.db
 
 # The engine's jobs, results, logs and downloaded Chrome
 .engine/
+
+# Hyperframes render/build artifacts
+brag-output/composition/
