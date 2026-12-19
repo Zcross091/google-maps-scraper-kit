@@ -99,11 +99,14 @@ python3 scripts/scrape.py "<business type> in <City, ST>" --city "<City, ST>" --
   time) and dedupes on `place_id`. A grid is slower and more likely to trip rate limits: say so once.
 - **Proxies:** `--proxy <url the user supplies>` (repeatable; `http`, `https`, `socks5`, `socks5h`; a
   login only on `http` and `https`). See "Rate limits, blocks and proxies".
-- **Filters and follow-up runs:** `--no-website` (the classic web-design prospect list),
-  `--min-rating 4.5`, `--min-reviews 20`, `--has-phone`, `--has-email`, `--limit N`. When Google
+- **Filters and follow-up runs:** `--has-contact` (keep rows with a phone, an email, or both,
+  regardless of website — applied after email crawling and `--verify-emails`), `--no-website`
+  (the classic web-design prospect list), `--min-rating 4.5`, `--min-reviews 20`, `--has-phone`,
+  `--has-email`, `--limit N`. When Google
   sent no review counts at all, `--min-reviews` is ignored with a warning: say so. `--exclude
   earlier.csv` (repeatable, `.csv` or `.json`) drops places from an earlier run, so a weekly re-run
-  returns only new leads. Filters run in code, before the website crawl (`--has-email` after it).
+  returns only new leads. Filters run in code, before the website crawl (`--has-email` and
+  `--has-contact` after it).
 - **Who already advertises:** `--tech` reads each homepage for a Meta Pixel, Google Ads tag,
   analytics, Bing Ads, LinkedIn Insight and TikTok pixels, the platform (WordPress, Shopify, Wix,
   Squarespace, Webflow) and mobile support, scores each lead 0-100 (`intent_score`: pixels dominate,
@@ -127,7 +130,7 @@ or Google Sheets, or in the web UI at `http://localhost:8080` (Leads CSV, Full C
 **Questions about the rows** (which have no website, the top 10 by reviews): answer them with
 `scripts/leads.py`, which works in code and prints only counts and a path. `python3 scripts/leads.py
 <file>` gives the counts (phone, email, website, no website, rated 4.5+, average rating). Add
-`--no-website`, `--has-email`, `--has-phone`, `--min-rating X`, `--min-reviews N`,
+`--has-contact`, `--no-website`, `--has-email`, `--has-phone`, `--min-rating X`, `--min-reviews N`,
 `--sort rating|reviews` or `--limit N` to save a new file. Add `--open` when the user wants the file opened in their
 spreadsheet app. The kit keeps scraped text out of your context by design. For a narrower list, rerun with the script's filters (`--no-website`, `--min-rating`,
 `--has-email`, `--limit`, `--exclude`), which run in code.

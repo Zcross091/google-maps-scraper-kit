@@ -54,6 +54,8 @@ Then open **http://localhost:8080** in your browser, or run scrapes from the ter
 | **Phone or Email Required (`--has-contact`)** | Web UI (default **on**) + Engine + `scripts/scrape.py` + `scripts/leads.py` | Keeps businesses **regardless of whether they have a website**, as long as they have a **phone number, a real email, or both** (junk emails and failed MX domains are dropped first). Works on new jobs and on `Leads CSV` / `Full CSV` / `JSON` downloads from older jobs. |
 | **Global Duplicate-Skip Registry** | Web UI + `registry.db` + `/api/v1/registry` | Tracks place IDs scraped across all jobs so repeated runs only collect new leads. Includes a **`Skip already scraped`** per-job checkbox (default **on**; uncheck to re-scrape a city while still registering new IDs) and a **Clear registry** button. |
 | **One-Click `Cancel all`** | Web UI + `DELETE /api/v1/jobs?status=active\|pending` | Stops and deletes all waiting/running jobs at once while keeping completed (`ok`) results untouched. |
+| **One-Click `Download all CSV`** | Web UI + `GET /api/v1/jobs/download` | Merges all jobs' stored CSVs in chronological order into one deduplicated `all-leads.csv` (respects `Phone or email required`). |
+| **Stdio MCP Server** | `scripts/mcp_server.py` | Zero-dependency MCP server exposing 9 tools (`scrape_leads`, `list_locations`, `search_cities`, `download_all_csv`, `cancel_jobs`, `filter_leads`, etc.) for Claude Desktop, Cursor, Antigravity, and VS Code. |
 | **Default Business Categories** | Web UI (`What`) | Pre-selects 5 common categories on first load (`Coffee Shops`, `Italian Restaurants`, `Plumbers`, `Digital Marketing Agencies`, `Fitness Centers`), matching `engine/presets/business-types.json`. |
 | **Repo Links & Governance** | Web UI + Docs | **Star on GitHub** points to `Zcross091/google-maps-scraper-kit`. Includes updated [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [NOTICE](NOTICE). |
 
@@ -142,12 +144,43 @@ The engine binds strictly to `127.0.0.1` (`localhost:8080`). Interactive docs ar
 
 ---
 
+## MCP Server (AI Agent Integration)
+
+`scripts/mcp_server.py` is a zero-dependency **Model Context Protocol (MCP)** stdio server that lets AI clients (Claude Desktop, Cursor, Antigravity, Windsurf, VS Code) drive the scraper safely without exposing raw scraped rows into the model's context.
+
+### Exposed MCP Tools
+* `engine_status` / `engine_start` — Check or start the local engine
+* `list_locations` / `search_cities` — Browse continents, countries, and cities
+* `scrape_leads` — Run a scrape (`has_contact` defaults to `true`, supports `grid`, `deep_scan`, `tech`, `verify_emails`, `reviews`)
+* `list_jobs` / `cancel_jobs` — Inspect or bulk-cancel `pending` / `active` jobs
+* `download_all_csv` — Merge all jobs into one deduplicated CSV inside the kit folder
+* `filter_leads` — Filter/sort an existing saved CSV/JSON file with `scripts/leads.py`
+
+### Client Configuration Example
+Add this to your MCP client config (replace the path with your local clone path; use `python3` on macOS/Linux):
+
+```json
+{
+  "mcpServers": {
+    "google-maps-scraper-kit": {
+      "command": "py",
+      "args": [
+        "C:/Users/afaqa/OneDrive/Documents/Development/Business Management/Email miner/google-maps-scraper-kit/scripts/mcp_server.py"
+      ]
+    }
+  }
+}
+```
+
+---
+
 ## Running Tests
 
 All core tests run offline with no network or Chrome required:
 
 ```powershell
 py scripts/test_scrape.py
+py scripts/test_mcp.py
 py engine/test_engine.py
 py engine/test_cdp.py
 ```
