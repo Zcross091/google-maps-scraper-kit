@@ -286,6 +286,33 @@ def leads_csv(data, has_contact_only=False):
     return to_csv([{c: csv_safe(r.get(c)) for c in cols} for r in rows], cols)
 
 
+def merge_csv(blobs, fmt="leads", has_contact_only=False):
+    """Merge multiple stored job CSVs into one deduplicated CSV (leads or full csv)."""
+    rows, seen = [], set()
+    for data in blobs:
+        for r in csv.DictReader(io.StringIO(data.decode("utf-8", "replace"), newline="")):
+            key = (r.get("place_id") or r.get("cid") or r.get("link")
+                   or f"{r.get('title', '')}|{r.get('address', '')}")
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append(r)
+    if fmt == "leads" or has_contact_only:
+        for r in rows:
+            if r.get("emails"):
+                r["emails"] = ", ".join(e for e in r["emails"].split(", ") if real_email(e))
+    if has_contact_only:
+        rows = [r for r in rows if has_contact(r)]
+    if fmt == "leads":
+        present = {k for r in rows for k in r}
+        cols = LEAD + [c for c in SOCIALS + ["email_host"] if c in present]
+    else:
+        present = {k for r in rows for k in r}
+        base = COLUMNS + EXTRA + SOCIALS + ["email_host", "website_fetch_status"]
+        cols = [c for c in base if c in present] or (COLUMNS + EXTRA)
+    return to_csv([{c: csv_safe(r.get(c)) for c in cols} for r in rows], cols)
+
+
 def to_csv(rows, cols=None, header=True):
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=cols or COLUMNS + EXTRA, extrasaction="ignore")

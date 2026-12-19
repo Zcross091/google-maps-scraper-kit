@@ -336,6 +336,8 @@ OPENAPI = {
                                                           "?format=leads for the 8 lead fields and socials with junk "
                                                           "emails dropped, as scripts/scrape.py writes them; "
                                                           "?format=json for a JSON array of the same rows"}},
+        "/api/v1/jobs/download": {"get": {"summary": "Merge all jobs' CSVs into one deduplicated CSV "
+                                                     "(?format=leads or csv, optional &has_contact=1)"}},
         "/api/v1/cities": {"get": {"summary": "Cities for the web UI's Where box, each {label, lat, lon, country}: "
                                               "supports ?q= (city, country name, ISO code, or continent), optional "
                                               "&country=AT,DE, &continent=Europe, &limit= (1-500, default 20), &spread=1"}},
@@ -515,6 +517,9 @@ progress {{ display: block; width: 100%; max-width: 200px; height: 6px; margin-t
 .row {{ display: flex; flex-wrap: wrap; gap: 6px; }} .scroll {{ overflow-x: auto; }} [hidden] {{ display: none !important; }}
 .jobs-head {{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 12px; }}
 .jobs-head h2 {{ margin: 0; }}
+.jobs-actions {{ display: flex; flex-wrap: wrap; gap: 8px; }}
+.dl-all-btn {{ min-height: 34px; padding: 5px 12px; font-size: .875rem; font-weight: 600; color: var(--go); border-color: color-mix(in srgb, var(--go) 45%, var(--rule)); }}
+.dl-all-btn:hover {{ border-color: var(--go); background: color-mix(in srgb, var(--go) 8%, var(--sheet)); }}
 .cancel-all-btn {{ min-height: 34px; padding: 5px 12px; font-size: .875rem; font-weight: 600; color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--rule)); }}
 .cancel-all-btn:hover {{ border-color: var(--bad); background: color-mix(in srgb, var(--bad) 8%, var(--sheet)); }}
 @media (max-width: 560px) {{ h1 {{ font-size: 1.35rem; }} button.primary {{ width: 100%; }}
@@ -626,7 +631,7 @@ progress {{ display: block; width: 100%; max-width: 200px; height: 6px; margin-t
   <label id="keybox" for="key" hidden>API key (SCRAPER_API_KEY)<input id="key" type="password" autocomplete="off"></label>
 </form></section>
 <section aria-labelledby="h-jobs"><div class="jobs-head"><h2 id="h-jobs">Jobs</h2>
-<button type="button" id="cancel-all" class="cancel-all-btn" hidden>Cancel all</button></div>
+<div class="jobs-actions"><button type="button" id="download-all" class="dl-all-btn" hidden>Download all CSV</button><button type="button" id="cancel-all" class="cancel-all-btn" hidden>Cancel all</button></div></div>
 <div class="scroll"><table><thead><tr><th>Search</th><th>Created</th><th>Status</th><th>Results</th></tr></thead>
 <tbody id="jobs"></tbody></table></div></section>
 <section aria-labelledby="h-registry"><h2 id="h-registry">Duplicate-skip registry</h2>
@@ -682,6 +687,18 @@ async function remove(j) {{
   const r = await api('DELETE', '/api/v1/jobs/' + j.ID); say(r.ok ? 'Deleted.' : 'Could not delete it.', r.ok ? 'ok' : 'bad'); load();
 }}
 let activeJobCount = 0;
+$('download-all').addEventListener('click', async () => {{
+  const btn = $('download-all'); btn.disabled = true;
+  try {{
+    const qs = ['format=leads'];
+    if ($('has-contact').checked) qs.push('has_contact=1');
+    const r = await api('GET', '/api/v1/jobs/download?' + qs.join('&'));
+    if (!r.ok) return say('No results yet to download.', 'bad');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob());
+    a.download = 'all-leads.csv'; document.body.appendChild(a); a.click(); a.remove();
+  }} catch (e) {{ say(e.message, 'bad'); }}
+  finally {{ btn.disabled = false; }}
+}});
 $('cancel-all').addEventListener('click', async () => {{
   if (!activeJobCount) return;
   if (!confirm('Cancel all ' + activeJobCount + ' waiting/running job(s)? Completed jobs will be kept.')) return;
@@ -697,6 +714,8 @@ async function load() {{
   try {{
     const list = await (await api('GET', '/api/v1/jobs')).json() || [];
     activeJobCount = list.filter(j => j.Status === 'pending' || j.Status === 'working').length;
+    const hasResults = list.some(j => j.Status !== 'pending' || (j.Progress || {{}}).places);
+    $('download-all').hidden = !hasResults;
     const ca = $('cancel-all'); ca.hidden = !activeJobCount;
     ca.textContent = 'Cancel all (' + activeJobCount + ')';
     const tb = $('jobs'); tb.replaceChildren();
@@ -1097,6 +1116,24 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, jobs.guard_csv(data), "text/csv; charset=utf-8",  # a spreadsheet opens it: no formulas
                    [("Content-Disposition", f'attachment; filename="{name}.csv"')])
 
+    def download_all(self, query=""):
+        qs = urllib.parse.parse_qs(query)
+        fmt = qs.get("format", ["leads"])[0]
+        if fmt not in ("leads", "csv"):
+            return self.fail(400, "format must be leads or csv")
+        want_contact = qs.get("has_contact", [""])[0].lower() in ("1", "true", "yes")
+        blobs = []
+        for j in reversed(self.server.store.all()):
+            data = self.server.store.read_csv(j["ID"])
+            if data is not None:
+                blobs.append(data)
+        if not blobs:
+            return self.fail(404, "no results to download yet")
+        merged = jobs.merge_csv(blobs, fmt=fmt, has_contact_only=want_contact)
+        fname = "all-leads.csv" if fmt == "leads" else "all-results.csv"
+        self.reply(200, merged, "text/csv; charset=utf-8",
+                   [("Content-Disposition", f'attachment; filename="{fname}"')])
+
     def do_GET(self):
         if not self.guard():
             return
@@ -1104,6 +1141,8 @@ class Handler(BaseHTTPRequestHandler):
         store = self.server.store
         if path == "/api/v1/jobs":  # null when empty, as before: the docs' health check
             return self.reply(200, [jobs.public(j) for j in store.all()] or None)
+        if path == "/api/v1/jobs/download":
+            return self.download_all(query)
         m = JOB_PATH.match(path)
         if m:
             if m.group(2):

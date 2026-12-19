@@ -1524,8 +1524,36 @@ class Presets(Server):
         for el in ('id="loc-continent"', 'id="loc-country"', 'id="loc-count"', 'id="loc-add"', 'id="wheres-clear"',
                    '/api/v1/locations', 'id="has-contact"', "has_contact: $('has-contact').checked",
                    'id="skip-scraped" checked', "skip_scraped: $('skip-scraped').checked",
-                   'id="cancel-all"', '/api/v1/jobs?status=active'):
+                   'id="cancel-all"', '/api/v1/jobs?status=active',
+                   'id="download-all"', '/api/v1/jobs/download?'):
             self.assertIn(el, ui)
+
+    def test_download_all_csv(self):
+        self.assertEqual(self.call("GET", "/api/v1/jobs/download")[0], 404)
+        j1 = json.loads(self.call("POST", "/api/v1/jobs", dict(GOOD, socials=True))[1])["id"]
+        j2 = json.loads(self.call("POST", "/api/v1/jobs", dict(GOOD))[1])["id"]
+        self.store.append(j1, [
+            dict(jobs.to_row(place(1, phone="+1 555-0101", website=""), "k"), instagram="https://instagram.com/b1"),
+            dict(jobs.to_row(place(2, phone="", website="https://okcafe.com"), "k"), emails="hi@okcafe.com"),
+        ], jobs.fields({"socials": True}))
+        self.store.append(j2, [
+            dict(jobs.to_row(place(1, phone="+1 555-0101", website=""), "k")),  # duplicate across jobs -> deduped
+            dict(jobs.to_row(place(3, phone="", website="https://junk.com"), "k"), emails="a@b.wixpress.com"),  # junk only
+            dict(jobs.to_row(place(4, phone="", website=""), "k")),  # neither phone nor email
+        ], jobs.fields({}))
+        code, body, r = self.call("GET", "/api/v1/jobs/download?format=leads")
+        self.assertEqual((code, r.getheader("Content-Type")), (200, "text/csv; charset=utf-8"))
+        rows_all = list(csv.DictReader(io.StringIO(body.decode())))
+        self.assertEqual([x["title"] for x in rows_all], ["Biz 1", "Biz 2", "Biz 3", "Biz 4"])
+        self.assertEqual(rows_all[0]["instagram"], "https://instagram.com/b1")
+        # With has_contact=1, junk-only and empty rows are dropped.
+        code, body, _ = self.call("GET", "/api/v1/jobs/download?format=leads&has_contact=1")
+        self.assertEqual(code, 200)
+        rows_hc = list(csv.DictReader(io.StringIO(body.decode())))
+        self.assertEqual([x["title"] for x in rows_hc], ["Biz 1", "Biz 2"])
+        # format=csv also works.
+        code, body, _ = self.call("GET", "/api/v1/jobs/download?format=csv")
+        self.assertEqual((code, len(list(csv.DictReader(io.StringIO(body.decode()))))), (200, 4))
 
     def test_bulk_cancel_jobs(self):
         j_ok = self.store.create("done-job", jobs.validate(dict(GOOD))[1])
