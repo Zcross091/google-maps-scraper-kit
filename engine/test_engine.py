@@ -268,6 +268,64 @@ class Store(Fakes):
         self.assertEqual(self.store.import_kit1(os.path.join(self.dir, "none")), 0)
 
 
+class RegistryTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.reg = jobs.Registry(self.dir)
+
+    def tearDown(self):
+        self.reg.close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_seen_and_register(self):
+        self.assertEqual(self.reg.seen({"id1", "id2"}), set())
+        self.reg.register({"id1", "id3"})
+        self.assertEqual(self.reg.seen({"id1", "id2", "id3"}), {"id1", "id3"})
+        self.reg.register({"id1"})  # duplicate insert must not raise
+        self.assertEqual(self.reg.seen({"id1"}), {"id1"})
+
+    def test_empty_inputs(self):
+        self.assertEqual(self.reg.seen(set()), set())
+        self.reg.register(set())  # must not raise
+
+    def test_registry_filters_cross_job(self):
+        """A place scraped in job A must be invisible in job B."""
+        saved = (browser.Browser, jobs.Page, maps.collect, browser.ProxyAuth)
+        browser.Browser, jobs.Page, maps.collect, browser.ProxyAuth = FakeBrowser, FakePage, fake_collect, FakeAuth
+        FakeBrowser.made.clear()
+        RESULTS.clear()
+        SEARCHED.clear()
+        store = jobs.Store(os.path.join(self.dir, "data"))
+        worker = jobs.Worker(store, lambda m: None, registry=self.reg)
+        try:
+            # Job A scrapes place(1) and place(2).
+            RESULTS["cafes"] = ([place(1), place(2)], "end-of-list")
+            name, data = jobs.validate(dict(GOOD, keywords=["cafes"]))
+            jid_a = store.create(name, data)
+            worker.run_job(store.claim())
+            self.assertEqual([r["title"] for r in store.read_rows(jid_a)], ["Biz 1", "Biz 2"])
+
+            # Job B searches the same keyword; place(1) and place(2) are now in the registry.
+            # Only place(3) is new.
+            RESULTS["cafes"] = ([place(1), place(2), place(3)], "end-of-list")
+            jid_b = store.create(name, data)
+            worker.run_job(store.claim())
+            self.assertEqual([r["title"] for r in store.read_rows(jid_b)], ["Biz 3"])
+
+            # Job C sets skip_scraped=False: re-scrapes all 3, and registers new place(4) for future runs.
+            self.assertTrue(jobs.validate(dict(GOOD, keywords=["cafes"]))[1]["skip_scraped"])
+            RESULTS["cafes"] = ([place(1), place(2), place(3), place(4)], "end-of-list")
+            name_c, data_c = jobs.validate(dict(GOOD, keywords=["cafes"], skip_scraped=False))
+            self.assertFalse(data_c["skip_scraped"])
+            jid_c = store.create(name_c, data_c)
+            worker.run_job(store.claim())
+            self.assertEqual([r["title"] for r in store.read_rows(jid_c)], ["Biz 1", "Biz 2", "Biz 3", "Biz 4"])
+            self.assertIn(jobs.place_key(place(4)), self.reg.seen({jobs.place_key(place(4))}))
+        finally:
+            browser.Browser, jobs.Page, maps.collect, browser.ProxyAuth = saved
+            store.db.close()
+
+
 class Worker(Fakes):
     def test_keywords_dedupe_into_one_csv(self):
         RESULTS["cafes"] = ([place(1), place(2)], "end-of-list")
@@ -494,6 +552,35 @@ class Api(Server):
         self.assertEqual(self.call("DELETE", f"/api/v1/jobs/{jid}")[0], 404)
         self.assertEqual(self.call("GET", f"/api/v1/jobs/{jid}")[0], 404)
         self.assertEqual(self.call("GET", "/download?id=../../etc/passwd")[0], 404)
+
+    def test_registry_endpoints(self):
+        # No registry wired in these tests: endpoints still return valid JSON with zero count.
+        code, body, _ = self.call("GET", "/api/v1/registry")
+        self.assertEqual(code, 200)
+        d = json.loads(body)
+        self.assertEqual(d, {"count": 0, "sample": []})
+
+        code, body, _ = self.call("DELETE", "/api/v1/registry")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body), {"deleted": 0})
+
+    def test_registry_with_real_registry(self):
+        # Wire a live Registry into one server and verify count + clear round-trip.
+        reg = jobs.Registry(self.dir)
+        self.servers[0].registry = reg
+        try:
+            reg.register({"id1", "id2", "id3"})
+            code, body, _ = self.call("GET", "/api/v1/registry")
+            d = json.loads(body)
+            self.assertEqual((code, d["count"]), (200, 3))
+            self.assertEqual(sorted(d["sample"]), sorted(list({"id1", "id2", "id3"})))
+
+            code, body, _ = self.call("DELETE", "/api/v1/registry")
+            self.assertEqual((code, json.loads(body)), (200, {"deleted": 3}))
+            self.assertEqual(json.loads(self.call("GET", "/api/v1/registry")[1])["count"], 0)
+        finally:
+            reg.close()
+            self.servers[0].registry = None
 
     def test_guards(self):
         self.assertEqual(self.call("GET", "/api/v1/jobs", headers={"Host": "evil.com"})[0], 421)
@@ -1434,7 +1521,8 @@ class Presets(Server):
     def test_ui_has_location_pickers(self):
         ui = self.call("GET", "/")[1].decode()
         for el in ('id="loc-continent"', 'id="loc-country"', 'id="loc-count"', 'id="loc-add"', 'id="wheres-clear"',
-                   '/api/v1/locations', 'id="has-contact"', "has_contact: $('has-contact').checked"):
+                   '/api/v1/locations', 'id="has-contact"', "has_contact: $('has-contact').checked",
+                   'id="skip-scraped" checked', "skip_scraped: $('skip-scraped').checked"):
             self.assertIn(el, ui)
 
     def test_has_contact_download_and_job_filter(self):

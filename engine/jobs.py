@@ -75,10 +75,10 @@ def _text(v):
     return True
 
 
-def _bool(body, key):
+def _bool(body, key, default=False):
     v = body.get(key)
     if v is None:
-        return False
+        return default
     if not isinstance(v, bool):  # "false" is not false
         raise ValueError(f"invalid {key}: true or false")
     return v
@@ -137,6 +137,7 @@ def validate(body):
             "verify_emails": _bool(body, "verify_emails"), "socials": _bool(body, "socials"),
             "browser_sites": _bool(body, "browser_sites"),
             "has_contact": _bool(body, "has_contact"),
+            "skip_scraped": _bool(body, "skip_scraped", default=True),
             "reviews_max": _int(body, "reviews_max", 0, 0, REVIEWS_MAX, "reviews_max"),
             "proxies": _proxies(body.get("proxies"))}
     if data["browser_sites"]:
@@ -292,6 +293,57 @@ def to_csv(rows, cols=None, header=True):
         w.writeheader()
     w.writerows(rows)
     return buf.getvalue().encode("utf-8", "replace")  # reviews are set on rows after to_row
+
+
+# ── Registry ──
+class Registry:
+    """Global set of every place_id / data_id ever scraped, in a separate registry.db.
+    Shared across all jobs so re-running a city skips places already collected."""
+
+    def __init__(self, folder):
+        os.makedirs(folder, exist_ok=True)
+        self.lock = threading.Lock()
+        self.db = sqlite3.connect(os.path.join(folder, "registry.db"), check_same_thread=False)
+        with self.lock, self.db:
+            self.db.execute("CREATE TABLE IF NOT EXISTS scraped (id TEXT PRIMARY KEY)")
+
+    def seen(self, ids):
+        """Return the subset of `ids` already in the registry."""
+        if not ids:
+            return set()
+        with self.lock:
+            placeholders = ",".join("?" * len(ids))
+            rows = self.db.execute(
+                f"SELECT id FROM scraped WHERE id IN ({placeholders})", list(ids)
+            ).fetchall()
+        return {r[0] for r in rows}
+
+    def register(self, ids):
+        """Record all `ids` as scraped (ignore duplicates)."""
+        if not ids:
+            return
+        with self.lock, self.db:
+            self.db.executemany("INSERT OR IGNORE INTO scraped (id) VALUES (?)", [(i,) for i in ids])
+
+    def count(self):
+        """Total number of place IDs in the registry."""
+        with self.lock:
+            return self.db.execute("SELECT COUNT(*) FROM scraped").fetchone()[0]
+
+    def sample(self, n=5):
+        """Up to n representative IDs (first inserted), for display."""
+        with self.lock:
+            return [r[0] for r in self.db.execute("SELECT id FROM scraped LIMIT ?", (n,)).fetchall()]
+
+    def clear(self):
+        """Delete all entries; return how many were removed."""
+        with self.lock, self.db:
+            n = self.db.execute("SELECT COUNT(*) FROM scraped").fetchone()[0]
+            self.db.execute("DELETE FROM scraped")
+        return n
+
+    def close(self):
+        self.db.close()
 
 
 # ── Store ──
@@ -552,9 +604,9 @@ class Worker(threading.Thread):
     headless=False runs Chrome as an off-screen window. Both get Google's full view (review counts,
     the week's hours, reviews): see browser.py."""
 
-    def __init__(self, store, log=print, headless=True):
+    def __init__(self, store, log=print, headless=True, registry=None):
         super().__init__(daemon=True, name="jobs")
-        self.store, self.log, self.headless = store, log, headless
+        self.store, self.log, self.headless, self.registry = store, log, headless, registry
         self.wake = threading.Event()
         self.stopped = threading.Event()
         self._running = (None, None)  # (job id, stop event) of the job in progress
@@ -646,12 +698,19 @@ class Worker(threading.Thread):
             self.store.set_progress(jid, p)
 
         def on_batch(places, batches):  # streams each batch's new places into the CSV
+            # Collect candidate keys; drop any already in the global registry unless skip_scraped is off.
+            candidates = [(place_key(p), p) for p in places]
+            if self.registry and d.get("skip_scraped", True):
+                global_keys = {k for k, _ in candidates if k}
+                already = self.registry.seen(global_keys)
+                candidates = [(k, p) for k, p in candidates if k not in already]
             fresh = []
-            for place in places:
-                k = place_key(place)
+            for k, place in candidates:
                 if k and k not in seen:
                     seen.add(k)
                     fresh.append(to_row(place, cur["kw"]))
+            if self.registry and fresh:
+                self.registry.register([place_key(r) for r in fresh])
             rows.extend(fresh)
             if fresh and self.store.append(jid, fresh, cols) is None:
                 stop.set()  # deleted

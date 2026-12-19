@@ -302,6 +302,7 @@ JOB_PROPS = {
                                                        "drop domains that do not exist, add email_host"},
     "browser_sites": {"type": "boolean", "description": "optional Playwright retry when HTTP finds no email or social links; adds website_fetch_status"},
     "has_contact": {"type": "boolean", "description": "keep only businesses with a phone number, a real email, or both (regardless of website)"},
+    "skip_scraped": {"type": "boolean", "description": "skip places already recorded in the global duplicate-skip registry (default true; set false to re-scrape)"},
     "socials": {"type": "boolean", "description": "visit each website's homepage for Instagram, Facebook, LinkedIn, "
                                                  "TikTok, YouTube and X links"},
     "reviews_max": {"type": "integer", "description": "0-5 reviews per place from its panel, one page load per place (headless supported)"},
@@ -337,6 +338,11 @@ OPENAPI = {
                                               "supports ?q= (city, country name, ISO code, or continent), optional "
                                               "&country=AT,DE, &continent=Europe, &limit= (1-500, default 20), &spread=1"}},
         "/api/v1/locations": {"get": {"summary": "Continents and countries available in presets/cities.tsv.gz with city counts"}},
+        "/api/v1/registry": {
+            "get":    {"summary": "Global duplicate-skip registry: {count, sample}. count is the total number of "
+                                  "place IDs ever scraped across all jobs; sample is up to 5 representative IDs."},
+            "delete": {"summary": "Clear the entire registry (all jobs will re-scrape places they have seen before "
+                                  "on the next run). Returns {deleted: N}."}},
         "/api/openapi.json": {"get": {"summary": "This description as OpenAPI JSON (the page at /api/docs shows it)"}},
     },
 }
@@ -509,6 +515,11 @@ progress {{ display: block; width: 100%; max-width: 200px; height: 6px; margin-t
   thead {{ display: none; }} tr, td {{ display: block; }} tr {{ padding: 12px 0; border-bottom: 1px solid var(--rule); }}
   td {{ padding: 2px 0; border: 0; }} td.when {{ font-size: .8rem; }} td .row {{ margin-top: 8px; }} }}
 @media (prefers-reduced-motion: reduce) {{ * {{ transition: none !important; }} }}
+.reg-bar {{ display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; padding: 14px 0 6px; }}
+.reg-stat {{ font-size: 1rem; }}
+.reg-clear-btn {{ min-height: 36px; padding: 6px 14px; font-size: .875rem; color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, var(--rule)); }}
+.reg-clear-btn:hover {{ border-color: var(--bad); background: color-mix(in srgb, var(--bad) 8%, var(--sheet)); }}
+.reg-sample {{ margin-top: 4px; padding: 10px 14px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 8px; font: .82rem/1.6 var(--mono); color: var(--soft); word-break: break-all; }}
 </style></head><body><main>
 <header class="top"><h1>Google Maps Scraper Kit</h1>
 <nav><span class="mono">v{version}</span><a href="/api/docs">API docs</a></nav></header>
@@ -572,6 +583,7 @@ progress {{ display: block; width: 100%; max-width: 200px; height: 6px; margin-t
         title="Retries websites with a browser. This can slow the scrape; enable only when needed."><span aria-hidden="true">!</span></button>
     </div>
     <label class="chip"><input type="checkbox" id="has-contact" checked> Phone or email required</label>
+    <label class="chip"><input type="checkbox" id="skip-scraped" checked> Skip already scraped</label>
     <div id="socials-help" class="info-note" popover role="note" aria-label="Social account collection">
       <strong>Social accounts</strong>
       <p>Finds Instagram, Facebook, LinkedIn, TikTok, YouTube and X profile links on each business website.</p>
@@ -610,6 +622,14 @@ progress {{ display: block; width: 100%; max-width: 200px; height: 6px; margin-t
 <section aria-labelledby="h-jobs"><h2 id="h-jobs">Jobs</h2>
 <div class="scroll"><table><thead><tr><th>Search</th><th>Created</th><th>Status</th><th>Results</th></tr></thead>
 <tbody id="jobs"></tbody></table></div></section>
+<section aria-labelledby="h-registry"><h2 id="h-registry">Duplicate-skip registry</h2>
+<p class="soft" id="reg-desc">Every place ID scraped across all jobs is kept here. When &ldquo;Skip already scraped&rdquo; is checked, places already in the registry are skipped so you only get new leads. Uncheck it to re-scrape an already-scraped city.</p>
+<div class="reg-bar" id="reg-bar">
+  <div class="reg-stat" id="reg-stat"><span id="reg-count" class="mono">…</span> <span class="soft">place IDs on record</span></div>
+  <button type="button" id="reg-clear" class="reg-clear-btn">Clear registry</button>
+</div>
+<div class="reg-sample" id="reg-sample" hidden></div>
+</section>
 </main>
 <script nonce="{nonce}">
 const $ = id => document.getElementById(id);
@@ -853,7 +873,7 @@ $('f').addEventListener('submit', async ev => {{
         keywords, lang: $('lang').value.trim().toLowerCase(), country: $('country').value.trim().toLowerCase() || c.country.toLowerCase(),
         lat: c.lat, lon: c.lon, zoom: +$('zoom').value || 15, depth: +$('depth').value, max_time: +$('max_time').value,
         email: $('email').checked, socials: $('socials').checked, browser_sites: $('browser-sites').checked, verify_emails: $('verify').checked,
-        has_contact: $('has-contact').checked, reviews_max: +$('reviews').value || 0}};
+        has_contact: $('has-contact').checked, skip_scraped: $('skip-scraped').checked, reviews_max: +$('reviews').value || 0}};
       if (proxies.length) body.proxies = proxies;
       const r = await api('POST', '/api/v1/jobs', body), d = await r.json();
       if (!r.ok) return say('Not started' + (started ? ' after ' + started + ' job(s)' : '') + ': ' + d.message, 'bad');
@@ -865,6 +885,32 @@ $('f').addEventListener('submit', async ev => {{
   finally {{ go.disabled = false; go.textContent = 'Start scraping'; load(); }}
 }});
 load(); setInterval(load, 3000);
+async function loadRegistry() {{
+  try {{
+    const r = await api('GET', '/api/v1/registry');
+    if (!r.ok) return;
+    const d = await r.json();
+    $('reg-count').textContent = (d.count || 0).toLocaleString();
+    const sam = $('reg-sample');
+    if (d.sample && d.sample.length) {{
+      sam.textContent = 'Sample IDs: ' + d.sample.join(', ') + (d.count > d.sample.length ? ', …' : '');
+      sam.hidden = false;
+    }} else {{
+      sam.hidden = true;
+    }}
+  }} catch (e) {{}}
+}}
+$('reg-clear').addEventListener('click', async () => {{
+  if (!confirm('Clear the entire registry? All jobs will re-scrape places they have already seen on their next run.')) return;
+  const btn = $('reg-clear'); btn.disabled = true;
+  try {{
+    const r = await api('DELETE', '/api/v1/registry'), d = await r.json();
+    say(r.ok ? 'Registry cleared — ' + (d.deleted || 0).toLocaleString() + ' IDs removed.' : 'Could not clear registry.', r.ok ? 'ok' : 'bad');
+    loadRegistry();
+  }} catch (e) {{ say(e.message, 'bad'); }}
+  finally {{ btn.disabled = false; }}
+}});
+loadRegistry(); setInterval(loadRegistry, 10000);
 (function () {{  // update notice: GitHub's latest release once a day, shown only when it is newer than this copy
   const key = 'gmskit-update', day = 86400000, mine = '{version}';
   const num = v => (String(v).replace(/^v/, '').split('.').slice(0, 3).map(x => parseInt(x, 10) || 0));
@@ -1062,6 +1108,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, find_cities(q, limit=limit, country=country, continent=continent, spread=spread))
         if path == "/api/v1/locations":
             return self.reply(200, location_catalog())
+        if path == "/api/v1/registry":
+            reg = self.server.registry
+            if reg is None:
+                return self.reply(200, {"count": 0, "sample": []})
+            return self.reply(200, {"count": reg.count(), "sample": reg.sample()})
         if path == "/api/openapi.json":
             return self.reply(200, OPENAPI)
         if path == "/":
@@ -1102,10 +1153,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         if not self.guard():
             return
-        m = JOB_PATH.match(self.path.split("?")[0])
+        path = self.path.split("?")[0]
+        if path == "/api/v1/registry":
+            reg = self.server.registry
+            n = reg.clear() if reg else 0
+            log(f"registry cleared: {n} entries removed")
+            return self.reply(200, {"deleted": n})
+        m = JOB_PATH.match(path)
         if not m or m.group(2):
             return self.fail(404, "not found")
-        if not self.server.store.delete(m.group(1)):  # delete first: a job claimed after the cancel sees it is gone
+        if not self.server.store.delete(m.group(1)):
             return self.fail(404, "job not found")
         self.server.worker.cancel(m.group(1))
         log(f"job {m.group(1)} deleted")
@@ -1173,6 +1230,7 @@ def make_servers(port, store, worker, api_key="", host="127.0.0.1"):
             pass
     for s in servers:
         s.store, s.worker, s.api_key = store, worker, api_key
+        s.registry = getattr(worker, "registry", None)
     return servers
 
 
@@ -1203,7 +1261,8 @@ def main():
                  "or docker compose stop).")
     store = jobs.Store(a.data)
     headless = env["SCRAPER_HEADLESS"].strip().lower() not in ("0", "false", "no", "off")
-    worker = jobs.Worker(store, log, headless=headless)
+    registry = jobs.Registry(a.data)
+    worker = jobs.Worker(store, log, headless=headless, registry=registry)
     try:
         servers = make_servers(port, store, worker, env["SCRAPER_API_KEY"], a.host)
     except OSError as e:
@@ -1246,6 +1305,7 @@ def main():
         code = 1
     finally:
         worker.shutdown(wait=8)  # the job in progress saves its place and resumes on the next start
+        registry.close()
         log("engine stopped")
         # Website-pass threads may still be inside a fetch (up to SITE_HARD s each); the interpreter
         # would wait for them before closing the socket. The job is already saved: leave now.
