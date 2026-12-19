@@ -324,7 +324,9 @@ OPENAPI = {
             "post": {"summary": "Create a job; returns 201 {\"id\": \"<uuid>\"}, or 422 {\"code\", \"message\"}",
                      "requestBody": {"content": {"application/json": {"schema": {
                          "type": "object", "required": ["name", "keywords", "lang", "max_time"],
-                         "properties": JOB_PROPS}}}}}},
+                         "properties": JOB_PROPS}}}}},
+            "delete": {"summary": "Cancel and delete active jobs: ?status=active (default: pending and working) "
+                                  "or ?status=pending (waiting only). Completed jobs are kept."}},
         "/api/v1/jobs/{id}": {
             "get": {"summary": "One job: ID, Name, Date, Status (pending, working, ok, failed), Data (proxy "
                                "passwords masked), Error, Progress (keywords_done, keywords_total, places, percent, "
@@ -511,6 +513,10 @@ td.when {{ font-family: var(--mono); font-size: .85rem; color: var(--soft); whit
 progress {{ display: block; width: 100%; max-width: 200px; height: 6px; margin-top: 8px; accent-color: var(--go); }}
 .note {{ margin-top: 4px; color: var(--soft); font-size: .85rem; }}
 .row {{ display: flex; flex-wrap: wrap; gap: 6px; }} .scroll {{ overflow-x: auto; }} [hidden] {{ display: none !important; }}
+.jobs-head {{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 12px; }}
+.jobs-head h2 {{ margin: 0; }}
+.cancel-all-btn {{ min-height: 34px; padding: 5px 12px; font-size: .875rem; font-weight: 600; color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--rule)); }}
+.cancel-all-btn:hover {{ border-color: var(--bad); background: color-mix(in srgb, var(--bad) 8%, var(--sheet)); }}
 @media (max-width: 560px) {{ h1 {{ font-size: 1.35rem; }} button.primary {{ width: 100%; }}
   thead {{ display: none; }} tr, td {{ display: block; }} tr {{ padding: 12px 0; border-bottom: 1px solid var(--rule); }}
   td {{ padding: 2px 0; border: 0; }} td.when {{ font-size: .8rem; }} td .row {{ margin-top: 8px; }} }}
@@ -526,7 +532,7 @@ progress {{ display: block; width: 100%; max-width: 200px; height: 6px; margin-t
 <div class="update" id="update" role="status" hidden><b>Kit v<span id="up-v"></span> is out</b> (this copy is v{version}).
   <a id="up-link" href="{repo}/releases/latest" target="_blank" rel="noopener">What changed</a> &middot;
   update with <code>bash scripts/update.sh</code>, or <code>docker compose up -d --build</code> in Docker.</div>
-<div class="stars"><a class="gh" href="{repo}" target="_blank" rel="noopener"><span class="star"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2.5l2.9 6 6.6.8-4.9 4.6 1.3 6.6L12 17.2l-5.9 3.3 1.3-6.6L2.5 9.3l6.6-.8z"/></svg></span>Star on GitHub</a>
+<div class="stars"><a class="gh" href="https://github.com/Zcross091/google-maps-scraper-kit" target="_blank" rel="noopener"><span class="star"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2.5l2.9 6 6.6.8-4.9 4.6 1.3 6.6L12 17.2l-5.9 3.3 1.3-6.6L2.5 9.3l6.6-.8z"/></svg></span>Star on GitHub</a>
   <span>Useful? A star helps other people find this free kit.</span></div>
 <aside class="sponsors" id="sponsors" aria-label="Sponsors"><button type="button" class="sp-close" id="sp-close"
   aria-label="Hide sponsors">&times;</button>
@@ -619,7 +625,8 @@ progress {{ display: block; width: 100%; max-width: 200px; height: 6px; margin-t
   <div class="go"><button class="primary" id="go">Start scraping</button><p id="msg" role="status" aria-live="polite"></p></div>
   <label id="keybox" for="key" hidden>API key (SCRAPER_API_KEY)<input id="key" type="password" autocomplete="off"></label>
 </form></section>
-<section aria-labelledby="h-jobs"><h2 id="h-jobs">Jobs</h2>
+<section aria-labelledby="h-jobs"><div class="jobs-head"><h2 id="h-jobs">Jobs</h2>
+<button type="button" id="cancel-all" class="cancel-all-btn" hidden>Cancel all</button></div>
 <div class="scroll"><table><thead><tr><th>Search</th><th>Created</th><th>Status</th><th>Results</th></tr></thead>
 <tbody id="jobs"></tbody></table></div></section>
 <section aria-labelledby="h-registry"><h2 id="h-registry">Duplicate-skip registry</h2>
@@ -674,9 +681,24 @@ async function remove(j) {{
   if (!confirm('Delete this job and its results?')) return;
   const r = await api('DELETE', '/api/v1/jobs/' + j.ID); say(r.ok ? 'Deleted.' : 'Could not delete it.', r.ok ? 'ok' : 'bad'); load();
 }}
+let activeJobCount = 0;
+$('cancel-all').addEventListener('click', async () => {{
+  if (!activeJobCount) return;
+  if (!confirm('Cancel all ' + activeJobCount + ' waiting/running job(s)? Completed jobs will be kept.')) return;
+  const btn = $('cancel-all'); btn.disabled = true;
+  try {{
+    const r = await api('DELETE', '/api/v1/jobs?status=active');
+    const d = await r.json();
+    say(r.ok ? 'Cancelled ' + (d.deleted || 0) + ' job(s).' : (d.message || 'Could not cancel jobs.'), r.ok ? 'ok' : 'bad');
+  }} catch (e) {{ say(e.message, 'bad'); }}
+  finally {{ btn.disabled = false; load(); }}
+}});
 async function load() {{
   try {{
     const list = await (await api('GET', '/api/v1/jobs')).json() || [];
+    activeJobCount = list.filter(j => j.Status === 'pending' || j.Status === 'working').length;
+    const ca = $('cancel-all'); ca.hidden = !activeJobCount;
+    ca.textContent = 'Cancel all (' + activeJobCount + ')';
     const tb = $('jobs'); tb.replaceChildren();
     for (const j of list) {{
       const tr = document.createElement('tr');
@@ -1153,12 +1175,29 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         if not self.guard():
             return
-        path = self.path.split("?")[0]
+        path, _, query = self.path.partition("?")
         if path == "/api/v1/registry":
             reg = self.server.registry
             n = reg.clear() if reg else 0
             log(f"registry cleared: {n} entries removed")
             return self.reply(200, {"deleted": n})
+        if path == "/api/v1/jobs":
+            status = urllib.parse.parse_qs(query).get("status", ["active"])[0].lower()
+            if status not in ("pending", "active"):
+                return self.fail(400, "status must be pending or active")
+            allowed = ("pending",) if status == "pending" else ("pending", "working")
+            all_jobs = self.server.store.all()
+            # Delete pending jobs first so the worker cannot pick up another queued job mid-cancel.
+            targets = sorted((j for j in all_jobs if j.get("Status") in allowed),
+                             key=lambda j: 0 if j.get("Status") == "pending" else 1)
+            deleted = 0
+            for j in targets:
+                jid = j["ID"]
+                if self.server.store.delete(jid):
+                    self.server.worker.cancel(jid)
+                    deleted += 1
+            log(f"bulk cancel ({status}): {deleted} job(s) deleted")
+            return self.reply(200, {"deleted": deleted})
         m = JOB_PATH.match(path)
         if not m or m.group(2):
             return self.fail(404, "not found")

@@ -1,0 +1,44 @@
+NOTICE — Attribution & Fork Provenance
+
+This repository is a modified fork of Google Maps Scraper Kit, distributed under
+the GNU Affero General Public License v3.0 (see LICENSE).
+
+-------------------------------------------------------------------------------
+Fork & Modifications
+-------------------------------------------------------------------------------
+Contributor: Zcross091
+Source repo: https://github.com/Zcross091/google-maps-scraper-kit
+Copyright (c) 2026 Zcross091
+
+Modifications and additions introduced in this fork include:
+- Continent, country, and city directory (engine/locations.py) covering 246
+  GeoNames country codes and all 7 continents
+- /api/v1/locations endpoint, scoped/spread filtering on /api/v1/cities, and
+  Web UI continent/country/bulk-add city pickers
+- --has-contact CLI filter (scripts/scrape.py, scripts/leads.py) and
+  "Phone or email required" Web UI/engine/download filter (engine/jobs.py,
+  engine/serve.py)
+- Global duplicate-skip registry (registry.db), /api/v1/registry, and
+  "Skip already scraped" per-job toggle
+- One-click "Cancel all" UI button and DELETE /api/v1/jobs?status=pending|active
+- Default pre-selected business types in the Web UI
+
+Notice to downstream redistributors (AGPL-3.0 Section 7(b)):
+When distributing or deploying modified versions derived from this fork, please
+preserve this NOTICE file, retain attribution to Zcross091 and the source link
+https://github.com/Zcross091/google-maps-scraper-kit, and keep all upstream
+notices listed below intact.
+
+-------------------------------------------------------------------------------
+Upstream & Third-Party Attribution
+-------------------------------------------------------------------------------
+Upstream project: Google Maps Scraper Kit
+Author: Mahan (@Mahanaicoach)
+Repository: https://github.com/Mahanaicoach/google-maps-scraper-kit
+License: AGPL-3.0 (LICENSE); releases up to v2.3.2 under MIT
+         (LICENSES/MIT-v2.3.2-and-earlier.txt). See CREDITS.md for full list
+         of prior MIT contributors.
+
+City dataset: GeoNames cities1000 (https://www.geonames.org/)
+License: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
+See engine/presets/NOTICE.md.

@@ -1,41 +1,39 @@
-# Security policy
+# Security Policy
 
-This page tells you what to report, where to report it, and what belongs elsewhere.
+This document describes what security issues are in scope for [Zcross091/google-maps-scraper-kit](https://github.com/Zcross091/google-maps-scraper-kit), how to report them, and what is out of scope.
 
 ## What to report
 
-Report any way the kit could expose the engine, leak data or run code it should not. Examples: a
-change that binds the API beyond `127.0.0.1`, a script that leaks `SCRAPER_API_KEY`, or a
-command in `.claude/settings.json` that grants more than local access.
+Report any issue that could expose the local engine, leak credentials or scraped data, bypass SSRF/origin checks, or execute unintended code. Examples:
 
-The engine (`engine/serve.py`) listens on `127.0.0.1` only, and in Docker the port is published on
-the host's `127.0.0.1` only. That localhost binding is the security boundary: an API key is optional
-(`SCRAPER_API_KEY` in `.env` makes the engine require an `X-API-Key` header). Do not expose port
-8080 to a network.
+- Any way to reach the engine API beyond `127.0.0.1` / `localhost` / `[::1]` (Host header / DNS rebinding / CORS / CSRF bypass).
+- Any bypass of SSRF protections when fetching business websites (private, loopback, or link-local IP access, redirect bypasses, or missing timeouts/size caps).
+- Any leak of `SCRAPER_API_KEY` or proxy credentials (proxy passwords must always be masked as `***` in API responses, UI, and logs).
+- Any bypass of the pinned SHA-256 verification when downloading Chrome for Testing in `engine/browser.py`.
+- Unsafe handling of scraped CSV/JSON output (formula injection in CSV downloads or XSS in the Web UI).
 
-The engine also answers only `localhost`, `127.0.0.1` and `[::1]` Host headers (421 otherwise) and
-refuses requests whose `Origin` is not its own page (403), so a web page in your browser, a local dev
-server on another port included, cannot reach it through DNS rebinding or a cross-site post. The
-engine and `scripts/scrape.py` fetch business websites only when they resolve, redirect and connect
-to a public address (behind an `HTTP(S)_PROXY`, `scrape.py` checks the address it resolves; the
-proxy makes the connection). Proxy passwords show as
-`***` in the API and the web UI and never reach the log. `scripts/engine.py start`
-runs a downloaded Chrome only when its SHA-256 matches the one pinned in `engine/browser.py`. A way
-around any of these checks is in scope.
+## Security model
 
-The engine sends no telemetry. It contacts Google Maps; for email or socials jobs, the businesses'
-own websites; and for `verify_emails` jobs, Google's public DNS (`dns.google`). The web UI page in
-your browser also loads two files from `raw.githubusercontent.com`: the sponsor list
-(`sponsors.json`) and the business category list. A request to anywhere else is in scope.
+- **Local-only binding:** `engine/serve.py` listens on `127.0.0.1` (and `[::1]`) only. Do not expose port `8080` to a public or untrusted network.
+- **Optional API key:** Setting `SCRAPER_API_KEY` in `.env` requires `X-API-Key` on API endpoints including `/api/v1/jobs`, `/api/v1/cities`, `/api/v1/locations`, and `/api/v1/registry`.
+- **Host & Origin checks:** Foreign `Host` headers receive `421` and foreign `Origin` headers receive `403`.
+- **Data endpoints:** Bulk deletion (`DELETE /api/v1/jobs?status=pending|active`) and registry clearing (`DELETE /api/v1/registry`) share the same `guard()` checks.
+- **No telemetry:** The engine talks only to Google Maps, business websites (when email/social checks are enabled), and `dns.google` (when `verify_emails` is enabled). The Web UI in the browser also fetches the pinned business category list, sponsor JSON, and latest release info from GitHub unless disabled (`SCRAPER_NO_UPDATE_CHECK=1`).
 
 ## Where to report
 
-Use GitHub's private
-[security advisory form](https://github.com/Mahanaicoach/google-maps-scraper-kit/security/advisories/new).
-Do not open a public issue for security problems.
+Please report vulnerabilities privately using GitHub's security advisory form for this fork:
+
+- **Fork advisories:** [https://github.com/Zcross091/google-maps-scraper-kit/security/advisories/new](https://github.com/Zcross091/google-maps-scraper-kit/security/advisories/new)
+
+If the issue affects the upstream engine itself, you may also report it privately to upstream:
+
+- **Upstream advisories:** [https://github.com/Mahanaicoach/google-maps-scraper-kit/security/advisories/new](https://github.com/Mahanaicoach/google-maps-scraper-kit/security/advisories/new)
+
+Do not open a public GitHub issue for security vulnerabilities.
 
 ## Out of scope
 
-- Problems that only occur after you expose the API to a network yourself.
-- Bugs in Chrome, Chromium or the Debian base image. Report those to their projects.
-- Google rate-limiting your IP. That is expected behavior, covered in [SETUP.md](SETUP.md).
+- Issues caused by intentionally exposing the local API to an external network.
+- Vulnerabilities in Chrome, Chromium, Edge, Brave, or base Docker images (report those upstream to their maintainers).
+- Google rate-limiting or temporarily blocking your IP address (expected behavior when scraping without proxies).

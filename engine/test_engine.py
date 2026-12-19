@@ -1421,6 +1421,7 @@ class ApiP3(Server):
         self.assertIn('<link rel="icon" href="data:image/svg+xml,', ui)
         # as gosom: a star button, and a sponsor box that can be closed; paid sponsors in it only when
         # sponsors.json lists one Mahan marked "ui": true, https links only, four at most
+        self.assertIn('href="https://github.com/Zcross091/google-maps-scraper-kit" target="_blank" rel="noopener"', ui)
         self.assertIn('Star on GitHub</a>', ui)
         self.assertIn('Sponsor on GitHub</a>', ui)
         self.assertIn('id="sp-close"', ui)
@@ -1522,8 +1523,32 @@ class Presets(Server):
         ui = self.call("GET", "/")[1].decode()
         for el in ('id="loc-continent"', 'id="loc-country"', 'id="loc-count"', 'id="loc-add"', 'id="wheres-clear"',
                    '/api/v1/locations', 'id="has-contact"', "has_contact: $('has-contact').checked",
-                   'id="skip-scraped" checked', "skip_scraped: $('skip-scraped').checked"):
+                   'id="skip-scraped" checked', "skip_scraped: $('skip-scraped').checked",
+                   'id="cancel-all"', '/api/v1/jobs?status=active'):
             self.assertIn(el, ui)
+
+    def test_bulk_cancel_jobs(self):
+        j_ok = self.store.create("done-job", jobs.validate(dict(GOOD))[1])
+        self.store.update(j_ok, "ok")
+        j_work = self.store.create("work-job", jobs.validate(dict(GOOD))[1])
+        self.store.update(j_work, "working")
+        j_pend1 = self.store.create("wait-1", jobs.validate(dict(GOOD))[1])
+        j_pend2 = self.store.create("wait-2", jobs.validate(dict(GOOD))[1])
+        self.assertEqual(self.call("DELETE", "/api/v1/jobs?status=bogus")[0], 400)
+        # status=pending deletes only waiting jobs.
+        code, body, _ = self.call("DELETE", "/api/v1/jobs?status=pending")
+        self.assertEqual((code, json.loads(body)["deleted"]), (200, 2))
+        self.assertIsNone(self.store.get(j_pend1))
+        self.assertIsNone(self.store.get(j_pend2))
+        self.assertIsNotNone(self.store.get(j_work))
+        self.assertIsNotNone(self.store.get(j_ok))
+        # status=active deletes pending + working while keeping completed ok jobs.
+        j_pend3 = self.store.create("wait-3", jobs.validate(dict(GOOD))[1])
+        code, body, _ = self.call("DELETE", "/api/v1/jobs?status=active")
+        self.assertEqual((code, json.loads(body)["deleted"]), (200, 2))
+        self.assertIsNone(self.store.get(j_pend3))
+        self.assertIsNone(self.store.get(j_work))
+        self.assertIsNotNone(self.store.get(j_ok))
 
     def test_has_contact_download_and_job_filter(self):
         # API download ?has_contact=1 filters out rows with neither phone nor real email (across leads/csv/json).
