@@ -51,6 +51,7 @@ def main(argv=None):
     ap.add_argument("--no-website", action="store_true")
     ap.add_argument("--has-phone", action="store_true")
     ap.add_argument("--has-email", action="store_true")
+    ap.add_argument("--has-contact", action="store_true", help="keep rows with a phone, an email, or both")
     ap.add_argument("--sort", choices=SORT, help="highest first")
     ap.add_argument("--limit", type=int, metavar="N")
     ap.add_argument("--out", help="output path (default: <file>-filtered.csv)")
@@ -62,11 +63,14 @@ def main(argv=None):
 
     rows = load(a.file)
     print(f"▶ {os.path.basename(a.file)}\n{counts(rows)}")
-    if not (a.min_rating or a.min_reviews or a.no_website or a.has_phone or a.has_email or a.sort or a.limit):
+    if not (a.min_rating or a.min_reviews or a.no_website or a.has_phone or a.has_email or a.has_contact or a.sort or a.limit):
         if a.open:
             open_file(a.file)
         return
-    kept = [r for r in rows if scrape.keep_row(r, a) and (not a.has_email or r.get("emails"))]
+    kept = [r for r in rows
+            if scrape.keep_row(r, a)
+            and (not a.has_email or str(r.get("emails") or "").strip())
+            and (not a.has_contact or scrape.has_contact(r))]
     if a.sort:
         kept.sort(key=lambda r: scrape._num(r.get(SORT[a.sort])), reverse=True)
     kept = kept[:a.limit or None]

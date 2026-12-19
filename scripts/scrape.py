@@ -1139,9 +1139,14 @@ def verify_emails(rows):
     _each_site([r for r in rows if r.get("emails")], work, "email domains", workers=8)
 
 
+def has_contact(r):
+    """True when a row has a phone number, an email address, or both (regardless of website)."""
+    return bool(str(r.get("phone") or "").strip() or str(r.get("emails") or "").strip())
+
+
 def keep_row(r, a):
-    """The row filters, minus --has-email (applied after the crawl). A missing rating or review
-    count reads as 0, so --min-rating and --min-reviews drop unrated listings."""
+    """The row filters, minus --has-email and --has-contact (applied after the crawl). A missing
+    rating or review count reads as 0, so --min-rating and --min-reviews drop unrated listings."""
     return not ((a.min_rating and _num(r.get("review_rating")) < a.min_rating)
                 or (a.min_reviews and _num(r.get("review_count"), int) < a.min_reviews)
                 or (a.no_website and r.get("website"))
@@ -1291,13 +1296,15 @@ def main():
                     help="check each email domain's MX record over DNS (dns.google, no key): drops "
                          "addresses on domains that do not exist and adds an email_host column "
                          "(google_workspace, microsoft_365, other, none)")
-    f = ap.add_argument_group("filters", "applied before the email crawl, except --has-email")
+    f = ap.add_argument_group("filters", "applied before the email crawl, except --has-email and --has-contact")
     f.add_argument("--min-rating", type=float, metavar="X", help="keep rows rated X or higher")
     f.add_argument("--min-reviews", type=int, metavar="N",
                    help="keep rows with N or more reviews (ignored with a warning if all review counts are missing)")
     f.add_argument("--no-website", action="store_true", help="keep only businesses without a website")
     f.add_argument("--has-phone", action="store_true", help="keep only rows with a phone number")
     f.add_argument("--has-email", action="store_true", help="keep only rows where an email was found")
+    f.add_argument("--has-contact", action="store_true",
+                   help="keep rows with a phone number, an email, or both (regardless of website)")
     f.add_argument("--exclude", action="append", metavar="FILE",
                    help="drop places already in this earlier results file (.csv or .json); repeatable")
     f.add_argument("--limit", type=int, metavar="N", help="stop at N rows after filtering")
@@ -1331,6 +1338,10 @@ def main():
         sys.exit("✗ --has-email needs the email crawl: drop --no-email.")
     if a.has_email and a.fields and not a.full and "emails" not in [c.strip() for c in a.fields.split(",")]:
         sys.exit("✗ --has-email needs the emails column: add emails to --fields.")
+    if a.has_contact and not a.email:
+        print("ℹ --has-contact with --no-email: websites are not crawled, so only rows with a phone can match.")
+    elif a.has_contact and a.fields and not a.full and "emails" not in [c.strip() for c in a.fields.split(",")]:
+        print("ℹ --has-contact with --fields missing emails: websites are not crawled, so only rows with a phone can match.")
     if a.city and (a.lat or a.lon):
         print("ℹ --city given, so the lat/lon arguments are ignored.")
     if a.out and os.path.splitext(a.out)[1].lower() not in (".csv", ".json"):  # never a .zshrc or a key file
@@ -1433,7 +1444,7 @@ def main():
     rows = [r for r in dedupe(rows, exclude=excluded) if keep_row(r, a)]
     if len(rows) != before:
         print(f"  filters and --exclude kept {len(rows)} of {before} rows")
-    if a.limit and not a.has_email:
+    if a.limit and not (a.has_email or a.has_contact):
         rows = rows[:a.limit]
     SALVAGE["rows"] = rows  # Ctrl-C in the crawl below keeps the filtered rows, not the raw ones
     if a.full:
@@ -1466,9 +1477,16 @@ def main():
             fields = fields + ["email_host"]
             dead = total - sum(1 for r in rows if r.get("emails"))
             print(f"  dropped {dead} addresses on domains that do not exist")
+    post = a.has_email or a.has_contact
     if a.has_email:
-        rows = [r for r in rows if r.get("emails")][:a.limit or None]
-        print(f"  --has-email kept {len(rows)} rows")
+        rows = [r for r in rows if str(r.get("emails") or "").strip()]
+    if a.has_contact:
+        rows = [r for r in rows if has_contact(r)]
+    if post:
+        if a.limit:
+            rows = rows[:a.limit]
+        labels = " + ".join(flag for flag, on in (("--has-email", a.has_email), ("--has-contact", a.has_contact)) if on)
+        print(f"  {labels} kept {len(rows)} rows")
 
     # Enrichment runs on the raw rows, which always carry the website, whatever --fields keeps.
     if a.socials:

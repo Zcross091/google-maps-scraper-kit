@@ -136,6 +136,7 @@ def validate(body):
             "fast_mode": _bool(body, "fast_mode"), "email": _bool(body, "email"),
             "verify_emails": _bool(body, "verify_emails"), "socials": _bool(body, "socials"),
             "browser_sites": _bool(body, "browser_sites"),
+            "has_contact": _bool(body, "has_contact"),
             "reviews_max": _int(body, "reviews_max", 0, 0, REVIEWS_MAX, "reviews_max"),
             "proxies": _proxies(body.get("proxies"))}
     if data["browser_sites"]:
@@ -253,7 +254,25 @@ def guard_csv(data):
     return buf.getvalue().encode("utf-8")
 
 
-def leads_csv(data):
+def has_contact(r):
+    """True when a row has a phone number, an email address, or both (regardless of website)."""
+    return bool(str(r.get("phone") or "").strip() or str(r.get("emails") or "").strip())
+
+
+def filter_contact_csv(data):
+    """Filter a stored CSV to rows that have a phone number or a real email address."""
+    rows = list(csv.DictReader(io.StringIO(data.decode("utf-8", "replace"), newline="")))
+    if not rows:
+        return data
+    cols = list(rows[0].keys())
+    for r in rows:
+        if r.get("emails"):
+            r["emails"] = ", ".join(e for e in r["emails"].split(", ") if real_email(e))
+    kept = [r for r in rows if has_contact(r)]
+    return to_csv(kept, cols)
+
+
+def leads_csv(data, has_contact_only=False):
     """A stored CSV as the lead list scripts/scrape.py writes: the 8 lead fields, then the social and
     email_host columns the job filled, junk emails dropped (also from jobs scraped before a rule was
     added), formulas quoted. A job's rows are already one per place."""
@@ -261,6 +280,8 @@ def leads_csv(data):
     cols = LEAD + [c for c in SOCIALS + ["email_host"] if rows and c in rows[0]]
     for r in rows:
         r["emails"] = ", ".join(e for e in (r.get("emails") or "").split(", ") if real_email(e))
+    if has_contact_only:
+        rows = [r for r in rows if has_contact(r)]
     return to_csv([{c: csv_safe(r.get(c)) for c in cols} for r in rows], cols)
 
 
@@ -779,6 +800,13 @@ class Worker(threading.Thread):
             self.log(f"job {jid}: website data for {n}/{sum(1 for r in rows if r['website'])} websites")
             if unchecked and not stop.is_set():
                 notes.append(f"{unchecked} website(s) not checked: ran out of time")
+        if d.get("has_contact") and rows and not stop.is_set() and not self.stopped.is_set():
+            for r in rows:
+                if r.get("emails"):
+                    r["emails"] = ", ".join(e for e in r["emails"].split(", ") if real_email(e))
+            before = len(rows)
+            rows = [r for r in rows if has_contact(r)]
+            self.log(f"job {jid}: has_contact kept {len(rows)}/{before} places")
         self._running = (None, None)
         if self.stopped.is_set() and self.store.get(jid):  # the engine is exiting: resume on the next start
             if stage != "search":  # rows a pass changed; while searching the CSV is the record already

@@ -934,6 +934,16 @@ class Filters(unittest.TestCase):
         self.assertTrue(scrape.keep_row({"website": ""}, nw))
         self.assertFalse(scrape.keep_row({"website": "http://x.com"}, nw))
 
+    def test_has_contact(self):
+        self.assertTrue(scrape.has_contact({"phone": "+1", "emails": "a@b.com", "website": "b.com"}))
+        self.assertTrue(scrape.has_contact({"phone": "+1", "emails": "", "website": "b.com"}))
+        self.assertTrue(scrape.has_contact({"phone": "+1", "emails": "", "website": ""}))
+        self.assertTrue(scrape.has_contact({"phone": "", "emails": "a@b.com", "website": "b.com"}))
+        self.assertTrue(scrape.has_contact({"phone": "", "emails": "a@b.com", "website": ""}))
+        self.assertFalse(scrape.has_contact({"phone": "", "emails": "", "website": "b.com"}))
+        self.assertFalse(scrape.has_contact({"phone": "  ", "emails": None, "website": ""}))
+        self.assertFalse(scrape.has_contact({}))
+
     def test_chain_branches_are_not_merged(self):
         # Two branches of a chain share the website (and sometimes the phone): distinct place_ids
         # must both survive, and only an exclusion list may match on name+phone or name+website.
@@ -1182,6 +1192,70 @@ class ArgumentBounds(unittest.TestCase):
 
     def test_has_email_needs_the_column_before_the_scrape(self):  # no engine here: it must exit first
         self.assertIn("needs the emails column", self.run_main("--has-email", "--fields", "title,phone"))
+
+    def test_has_contact_keeps_phone_or_email_regardless_of_website(self):
+        rows = [
+            dict(_row("Both"), phone="+1", website="both.example", emails=""),
+            dict(_row("PhoneOnlyNoSite"), phone="+2", website="", emails=""),
+            dict(_row("EmailOnlyWithSite"), phone="", website="email.example", emails=""),
+            dict(_row("NeitherWithSite"), phone="", website="none.example", emails=""),
+            dict(_row("NeitherNoSite"), phone="", website="", emails=""),
+        ]
+        out = os.path.join(tempfile.mkdtemp(), "leads.csv")
+        def fake_crawl(found_rows, **_):
+            for r in found_rows:
+                if r["title"] in ("Biz Both", "Biz EmailOnlyWithSite"):
+                    r["emails"] = f"hi@{r['website']}"
+        argv = ["scrape.py", "x", "1", "2", "--has-contact", "--limit", "3", "--no-socials", "--out", out]
+        with mock.patch.object(scrape, "req", return_value=(200, b"null")), \
+             mock.patch.object(scrape, "run_job", return_value=("job-1", rows)), \
+             mock.patch.object(scrape, "enrich_emails", side_effect=fake_crawl), \
+             mock.patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()):
+            scrape.main()
+        with open(out, newline="", encoding="utf-8-sig") as f:
+            kept = [r["title"] for r in csv.DictReader(f)]
+        self.assertEqual(kept, ["Biz Both", "Biz PhoneOnlyNoSite", "Biz EmailOnlyWithSite"])
+
+    def test_has_contact_runs_after_verify_emails(self):
+        rows = [dict(_row("DeadEmailNoPhone"), phone="", website="dead.example", emails="")]
+        out = os.path.join(tempfile.mkdtemp(), "leads.csv")
+        def fake_crawl(found_rows, **_):
+            found_rows[0]["emails"] = "hi@dead.example"
+        def fake_verify(found_rows):
+            found_rows[0]["emails"] = ""
+            found_rows[0]["email_host"] = ""
+        argv = ["scrape.py", "x", "1", "2", "--has-contact", "--verify-emails", "--no-socials", "--out", out]
+        with mock.patch.object(scrape, "req", return_value=(200, b"null")), \
+             mock.patch.object(scrape, "run_job", return_value=("job-1", rows)), \
+             mock.patch.object(scrape, "enrich_emails", side_effect=fake_crawl), \
+             mock.patch.object(scrape, "verify_emails", side_effect=fake_verify), \
+             mock.patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()):
+            scrape.main()
+        with open(out, newline="", encoding="utf-8-sig") as f:
+            kept = list(csv.DictReader(f))
+        self.assertEqual(kept, [])
+
+    def test_leads_py_has_contact(self):
+        spec = importlib.util.spec_from_file_location(
+            "leads", os.path.join(os.path.dirname(os.path.abspath(__file__)), "leads.py"))
+        leads = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(leads)
+        d = tempfile.mkdtemp()
+        src = os.path.join(d, "in.csv")
+        dst = os.path.join(d, "out.csv")
+        with open(src, "w", newline="", encoding="utf-8-sig") as f:
+            w = csv.DictWriter(f, fieldnames=["title", "phone", "emails", "website"])
+            w.writeheader()
+            w.writerows([
+                {"title": "Both", "phone": "+1", "emails": "a@b.com", "website": "b.com"},
+                {"title": "PhoneNoSite", "phone": "+2", "emails": "", "website": ""},
+                {"title": "EmailOnly", "phone": "", "emails": "c@d.com", "website": "d.com"},
+                {"title": "Neither", "phone": "", "emails": "", "website": "e.com"},
+            ])
+        with redirect_stdout(io.StringIO()):
+            leads.main([src, "--has-contact", "--out", dst])
+        with open(dst, newline="", encoding="utf-8-sig") as f:
+            self.assertEqual([r["title"] for r in csv.DictReader(f)], ["Both", "PhoneNoSite", "EmailOnly"])
 
     def test_ctrl_c_in_the_crawl_keeps_only_the_filtered_rows(self):
         good, bad = dict(_row("A"), review_rating="4.8"), dict(_row("B"), review_rating="3.0")

@@ -20,7 +20,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import browser, jobs  # noqa: E402
+import browser, jobs, locations  # noqa: E402
 
 for _stream in (sys.stdout, sys.stderr):  # ✓ and accented names on a Windows cp1252 console
     try:
@@ -66,6 +66,7 @@ def load_types(folder=None):
 TYPES = load_types()
 TYPES_JS = json.dumps(TYPES).replace("</", "<\\/")  # the What list, inlined in the page script
 _cities, _cities_lock = None, threading.Lock()
+_loc_cache = None
 ENV_KEYS = ("SCRAPER_PORT", "SCRAPER_API_KEY", "SCRAPER_HEADLESS")
 MAX_BODY = 1 << 20
 LOCAL = r"(localhost|127\.0\.0\.1|\[::1\])"
@@ -114,17 +115,139 @@ def cities():
     return _cities
 
 
-def find_cities(q, limit=20):
-    """The biggest cities whose "name, region, country" starts with q; with no q, the biggest in the US."""
-    raw, q, out = q.strip(), fold(q), []
+def _row_to_city(row):
+    _, label, lat, lon, cc = row.split("\t")
+    return {"label": label, "lat": lat, "lon": lon, "country": cc}
+
+
+def _spread_by_country(rows, limit):
+    """Pick up to `limit` rows round-robin across countries (biggest city of each country first)."""
+    buckets = {}
+    for row in rows:
+        cc = row.rsplit("\t", 1)[1]
+        buckets.setdefault(cc, []).append(row)
+    queues = list(buckets.values())
+    out, idx = [], 0
+    while len(out) < limit and queues:
+        next_queues = []
+        for q_rows in queues:
+            if len(out) >= limit:
+                break
+            out.append(_row_to_city(q_rows[idx]))
+            if idx + 1 < len(q_rows):
+                next_queues.append(q_rows)
+        queues = next_queues
+        idx += 1
+    return out
+
+
+def _matching_country_codes(q, raw):
+    """Country codes matching a country name prefix, 2-letter code, alias, or continent prefix."""
+    codes = []
+    seen = set()
+
+    def add(cc):
+        if cc in locations.COUNTRIES and cc not in seen:
+            seen.add(cc)
+            codes.append(cc)
+
+    if len(raw) == 2 and raw.isascii() and raw.upper() in locations.COUNTRIES:
+        add(raw.upper())
+    if q in locations.ALIASES:
+        add(locations.ALIASES[q])
+    if len(q) >= 2:
+        for cc, (cname, _) in sorted(locations.COUNTRIES.items(), key=lambda kv: kv[1][0]):
+            if fold(cname).startswith(q):
+                add(cc)
+    if len(q) >= 3:
+        for cont in locations.CONTINENTS:
+            if fold(cont).startswith(q):
+                for cc, (_, c_cont) in locations.COUNTRIES.items():
+                    if c_cont == cont:
+                        add(cc)
+    return codes
+
+
+def location_catalog():
+    """Continents and countries present in cities.tsv.gz, cached for the active city table."""
+    global _loc_cache
+    rows = cities()
+    with _cities_lock:
+        if _loc_cache is not None and _loc_cache[0] is rows:
+            return _loc_cache[1]
+    counts = {}
+    for row in rows:
+        cc = row.rsplit("\t", 1)[1]
+        counts[cc] = counts.get(cc, 0) + 1
+    countries = sorted(
+        ({"code": cc, "name": locations.country_name(cc), "continent": locations.continent_of(cc), "cities": n}
+         for cc, n in counts.items()),
+        key=lambda item: item["name"].lower(),
+    )
+    cont_totals = {c: {"name": c, "countries": 0, "cities": 0} for c in locations.CONTINENTS}
+    for item in countries:
+        bucket = cont_totals.get(item["continent"])
+        if bucket:
+            bucket["countries"] += 1
+            bucket["cities"] += item["cities"]
+    catalog = {
+        "continents": [c for c in cont_totals.values() if c["cities"] > 0],
+        "countries": countries,
+    }
+    with _cities_lock:
+        _loc_cache = (rows, catalog)
+    return catalog
+
+
+def find_cities(q, limit=20, country="", continent="", spread=False):
+    """Cities matching q (city prefix, or country/continent fallback when unscoped), optionally
+    scoped to a country list and/or continent. Empty unscoped q keeps the biggest US cities."""
+    limit = max(1, min(int(limit or 20), 500))
+    raw, q = q.strip(), fold(q)
     if raw and not q:  # punctuation only: nothing can start with it
-        return out
+        return []
+    cc_filter = {c.strip().upper() for c in (country or "").split(",") if c.strip()}
+    cont_filter = fold(continent or "")
+    if cc_filter or cont_filter:
+        allowed = {
+            cc for cc in locations.COUNTRIES
+            if (not cc_filter or cc in cc_filter)
+            and (not cont_filter or fold(locations.continent_of(cc)) == cont_filter)
+        }
+        if not allowed:
+            return []
+        scoped = [row for row in cities() if row.rsplit("\t", 1)[1] in allowed]
+        if q:
+            hits = [_row_to_city(row) for row in scoped if row.startswith(q)][:limit]
+            if not hits:
+                hits = [_row_to_city(row) for row in scoped if q in row.split("\t", 1)[0]][:limit]
+            return hits
+        if spread or (cont_filter and not cc_filter) or len(allowed) > 1:
+            return _spread_by_country(scoped, limit)
+        return [_row_to_city(row) for row in scoped[:limit]]
+
+    out, seen_labels = [], set()
     for row in cities():  # ponytail: a linear scan, about 30 ms; a prefix index if lookups ever lag
         if row.startswith(q) if q else row.endswith("\tUS"):
-            _, label, lat, lon, cc = row.split("\t")
-            out.append({"label": label, "lat": lat, "lon": lon, "country": cc})
+            city = _row_to_city(row)
+            out.append(city)
+            seen_labels.add(city["label"])
             if len(out) == limit:
-                break
+                return out
+    if q and len(out) < limit:
+        matched_ccs = _matching_country_codes(q, raw)
+        if matched_ccs:
+            cc_set = set(matched_ccs)
+            matched_rows = [row for row in cities() if row.rsplit("\t", 1)[1] in cc_set]
+            extra = _spread_by_country(matched_rows, limit) if len(cc_set) > 1 else [
+                _row_to_city(row) for row in matched_rows[:limit]
+            ]
+            for city in extra:
+                if city["label"] not in seen_labels:
+                    out.append(city)
+                    seen_labels.add(city["label"])
+                    if len(out) == limit:
+                        break
     return out
 
 
@@ -178,6 +301,7 @@ JOB_PROPS = {
     "verify_emails": {"type": "boolean", "description": "with email: check each address's domain over DNS (dns.google), "
                                                        "drop domains that do not exist, add email_host"},
     "browser_sites": {"type": "boolean", "description": "optional Playwright retry when HTTP finds no email or social links; adds website_fetch_status"},
+    "has_contact": {"type": "boolean", "description": "keep only businesses with a phone number, a real email, or both (regardless of website)"},
     "socials": {"type": "boolean", "description": "visit each website's homepage for Instagram, Facebook, LinkedIn, "
                                                  "TikTok, YouTube and X links"},
     "reviews_max": {"type": "integer", "description": "0-5 reviews per place from its panel, one page load per place (headless supported)"},
@@ -209,9 +333,10 @@ OPENAPI = {
                                                           "?format=leads for the 8 lead fields and socials with junk "
                                                           "emails dropped, as scripts/scrape.py writes them; "
                                                           "?format=json for a JSON array of the same rows"}},
-        "/api/v1/cities": {"get": {"summary": "Up to 20 cities for the web UI's Where box, each {label, lat, lon, "
-                                              "country}: ?q=aus gives the biggest whose \"name, region, country\" "
-                                              "starts with it, no q the biggest US cities (GeoNames, CC BY 4.0)"}},
+        "/api/v1/cities": {"get": {"summary": "Cities for the web UI's Where box, each {label, lat, lon, country}: "
+                                              "supports ?q= (city, country name, ISO code, or continent), optional "
+                                              "&country=AT,DE, &continent=Europe, &limit= (1-500, default 20), &spread=1"}},
+        "/api/v1/locations": {"get": {"summary": "Continents and countries available in presets/cities.tsv.gz with city counts"}},
         "/api/openapi.json": {"get": {"summary": "This description as OpenAPI JSON (the page at /api/docs shows it)"}},
     },
 }
@@ -311,8 +436,19 @@ form {{ display: grid; gap: 14px; }}
 .opts li {{ padding: 9px 10px; border-radius: 6px; cursor: pointer; }}
 .opts li:hover, .opts li[aria-selected=true] {{ background: color-mix(in srgb, var(--go) 12%, var(--sheet)); }}
 .tags:empty {{ display: none; }}
+.tags {{ max-height: 150px; overflow-y: auto; }}
 .tag {{ min-height: 36px; padding: 6px 12px; border-color: var(--go); border-radius: 999px;
   background: color-mix(in srgb, var(--go) 10%, var(--sheet)); }}
+.loc-bar {{ display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }}
+.loc-bar select {{ flex: 1 1 120px; min-height: 36px; padding: 6px 10px; font: inherit; font-size: .875rem;
+  color: var(--ink); background: var(--sheet); border: 1px solid var(--rule); border-radius: 8px; }}
+.loc-bar select:hover {{ border-color: var(--soft); }}
+#loc-count {{ flex: 0 0 auto; min-width: 92px; }}
+#loc-add {{ flex: 0 0 auto; min-height: 36px; padding: 6px 12px; font-size: .875rem; font-weight: 600;
+  border-color: var(--go); color: var(--go); }}
+#loc-add:disabled {{ opacity: .45; cursor: not-allowed; border-color: var(--rule); color: var(--soft); }}
+.wheres-foot {{ display: flex; align-items: center; justify-content: space-between; gap: 8px; }}
+.clear-tags {{ min-height: 30px; padding: 4px 10px; font-size: .8rem; color: var(--soft); }}
 .hint {{ margin: -6px 2px 0; }}
 label {{ display: grid; gap: 6px; font-size: .9rem; font-weight: 600; }}
 input {{ font: inherit; font-weight: 400; min-height: 44px; width: 100%; padding: 9px 12px; color: var(--ink);
@@ -402,11 +538,25 @@ progress {{ display: block; width: 100%; max-width: 200px; height: 6px; margin-t
         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/>
         <circle cx="12" cy="9.5" r="2.5"/></svg>
         <input id="where" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="where-opts"
-          autocomplete="off" placeholder="e.g. Austin"></div>
+          autocomplete="off" placeholder="e.g. Austin, Austria, or Europe"></div>
       <ul class="opts" id="where-opts" role="listbox" aria-label="Cities" hidden></ul></div>
-      <div class="row tags" id="wheres"></div></div>
+      <div class="loc-bar">
+        <select id="loc-continent" aria-label="Filter by continent"><option value="">All continents</option></select>
+        <select id="loc-country" aria-label="Filter by country"><option value="">All countries</option></select>
+        <select id="loc-count" aria-label="Cities to add">
+          <option value="1">Top 1</option><option value="5">Top 5</option>
+          <option value="10" selected>Top 10</option><option value="25">Top 25</option>
+          <option value="50">Top 50</option><option value="100">Top 100</option><option value="250">Top 250</option>
+        </select>
+        <button type="button" id="loc-add" disabled>+ Add cities</button>
+      </div>
+      <div class="row tags" id="wheres"></div>
+      <div class="wheres-foot" id="wheres-foot" hidden>
+        <span class="soft" id="wheres-count"></span>
+        <button type="button" class="clear-tags" id="wheres-clear">Clear all</button>
+      </div></div>
   </div>
-  <p class="hint soft">Pick from the lists; add as many as you like. Each business type is searched in each city, one job per city.</p>
+  <p class="hint soft">Pick from the lists or browse by continent and country; add as many as you like. Each business type is searched in each city, one job per city.</p>
   <fieldset class="collect"><legend>Collect</legend>
     <label class="chip"><input type="checkbox" id="email" checked> Emails</label>
     <div class="collect-choice">
@@ -421,6 +571,7 @@ progress {{ display: block; width: 100%; max-width: 200px; height: 6px; margin-t
         aria-label="About website rendering and scrape speed"
         title="Retries websites with a browser. This can slow the scrape; enable only when needed."><span aria-hidden="true">!</span></button>
     </div>
+    <label class="chip"><input type="checkbox" id="has-contact" checked> Phone or email required</label>
     <div id="socials-help" class="info-note" popover role="note" aria-label="Social account collection">
       <strong>Social accounts</strong>
       <p>Finds Instagram, Facebook, LinkedIn, TikTok, YouTube and X profile links on each business website.</p>
@@ -464,7 +615,7 @@ progress {{ display: block; width: 100%; max-width: 200px; height: 6px; margin-t
 const $ = id => document.getElementById(id);
 let key = ''; try {{ key = localStorage.getItem('gmskit-key') || ''; }} catch (e) {{}}
 $('key').value = key;
-$('key').addEventListener('change', () => {{ key = $('key').value; try {{ localStorage.setItem('gmskit-key', key); }} catch (e) {{}} load(); }});
+$('key').addEventListener('change', () => {{ key = $('key').value; try {{ localStorage.setItem('gmskit-key', key); }} catch (e) {{}} load(); loadLocations(); }});
 function api(method, path, body) {{
   const h = {{}}; if (key) h['X-API-Key'] = key; if (body) h['Content-Type'] = 'application/json';
   return fetch(path, {{method, headers: h, body: body ? JSON.stringify(body) : undefined}}).then(r => {{
@@ -476,7 +627,10 @@ function say(t, kind) {{ $('msg').textContent = t; $('msg').className = kind || 
 function cell(tr, text, cls) {{ const td = document.createElement('td'); td.textContent = text; if (cls) td.className = cls; tr.appendChild(td); return td; }}
 function button(td, label, fn) {{ const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.addEventListener('click', fn); td.appendChild(b); }}
 async function download(j, fmt) {{
-  const r = await api('GET', '/api/v1/jobs/' + j.ID + '/download' + (fmt === 'csv' ? '' : '?format=' + fmt));
+  const qs = [];
+  if (fmt !== 'csv') qs.push('format=' + fmt);
+  if ($('has-contact').checked) qs.push('has_contact=1');
+  const r = await api('GET', '/api/v1/jobs/' + j.ID + '/download' + (qs.length ? '?' + qs.join('&') : ''));
   if (!r.ok) return say('No results yet for this job.', 'bad');
   const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob());
   a.download = fileName(j) + (fmt === 'leads' ? '-leads.csv' : '.' + fmt); document.body.appendChild(a); a.click(); a.remove();
@@ -536,6 +690,10 @@ function tags(box, list) {{  // each pick is a button; pressing it removes the p
     b.textContent = text + ' ×'; b.setAttribute('aria-label', 'Remove ' + text);
     b.addEventListener('click', () => {{ list.splice(i, 1); tags(box, list); }}); box.appendChild(b);
   }});
+  if (box === $('wheres')) {{
+    $('wheres-foot').hidden = list.length < 2;
+    $('wheres-count').textContent = list.length + ' cities selected';
+  }}
 }}
 function combo(input, box, source, choose) {{  // a box that takes only picks from its own list: arrows move, Enter or a click picks
   let items = [], active = -1, stale = false;
@@ -590,17 +748,95 @@ combo($('what'), $('what-opts'), (q, show) => {{  // names that start with q fir
     try {{ localStorage.setItem(key, JSON.stringify({{t: Date.now(), names}})); }} catch (e) {{}}
   }}).catch(() => {{}});
 }})();
-let timer = 0;
-combo($('where'), $('where-opts'), (q, show) => {{  // the biggest cities that start with q; nothing typed, the biggest US ones
+let timer = 0, locCatalog = {{continents: [], countries: []}};
+function locFilterParams() {{
+  const parts = [];
+  if ($('loc-country').value) parts.push('country=' + encodeURIComponent($('loc-country').value));
+  if ($('loc-continent').value) parts.push('continent=' + encodeURIComponent($('loc-continent').value));
+  return parts.length ? '&' + parts.join('&') : '';
+}}
+function updateLocAddButton() {{
+  const cc = $('loc-country').value, cont = $('loc-continent').value, btn = $('loc-add');
+  if (cc) {{
+    const c = locCatalog.countries.find(x => x.code === cc);
+    btn.disabled = false;
+    btn.textContent = '+ Add ' + (c ? c.name : cc);
+  }} else if (cont) {{
+    btn.disabled = false;
+    btn.textContent = '+ Add ' + cont;
+  }} else {{
+    btn.disabled = true;
+    btn.textContent = '+ Add cities';
+  }}
+}}
+function fillCountries() {{
+  const sel = $('loc-country'), cont = $('loc-continent').value, prev = sel.value;
+  const list = cont ? locCatalog.countries.filter(c => c.continent === cont) : locCatalog.countries;
+  sel.replaceChildren();
+  const all = document.createElement('option'); all.value = '';
+  all.textContent = cont ? 'All in ' + cont + ' (' + list.length + ')' : 'All countries (' + list.length + ')';
+  sel.appendChild(all);
+  for (const c of list) {{
+    const opt = document.createElement('option'); opt.value = c.code;
+    opt.textContent = c.name + ' (' + c.code + ' · ' + c.cities.toLocaleString() + ')';
+    sel.appendChild(opt);
+  }}
+  sel.value = list.some(c => c.code === prev) ? prev : '';
+  updateLocAddButton();
+}}
+async function loadLocations() {{
+  try {{
+    const r = await api('GET', '/api/v1/locations'); if (!r.ok) return;
+    locCatalog = await r.json();
+    const sel = $('loc-continent'), prev = sel.value;
+    sel.replaceChildren();
+    const all = document.createElement('option'); all.value = ''; all.textContent = 'All continents';
+    sel.appendChild(all);
+    for (const c of locCatalog.continents || []) {{
+      const opt = document.createElement('option'); opt.value = c.name;
+      opt.textContent = c.name + ' (' + c.countries + ')';
+      sel.appendChild(opt);
+    }}
+    sel.value = (locCatalog.continents || []).some(c => c.name === prev) ? prev : '';
+    fillCountries();
+  }} catch (e) {{}}
+}}
+$('loc-continent').addEventListener('change', fillCountries);
+$('loc-country').addEventListener('change', updateLocAddButton);
+$('wheres-clear').addEventListener('click', () => {{ wheres.length = 0; tags($('wheres'), wheres); say('', ''); }});
+$('loc-add').addEventListener('click', async () => {{
+  const cc = $('loc-country').value, cont = $('loc-continent').value, limit = $('loc-count').value || '10';
+  if (!cc && !cont) return;
+  const btn = $('loc-add'); btn.disabled = true;
+  try {{
+    const extra = locFilterParams() + (!cc && cont ? '&spread=1' : '');
+    const r = await api('GET', '/api/v1/cities?limit=' + encodeURIComponent(limit) + extra);
+    if (!r.ok) return say('Could not load cities for that selection.', 'bad');
+    const found = await r.json();
+    let added = 0;
+    for (const c of found) if (!wheres.some(w => w.label === c.label)) {{ wheres.push(c); added++; }}
+    tags($('wheres'), wheres);
+    say(added ? 'Added ' + added + ' ' + (added === 1 ? 'city' : 'cities') + ' (' + wheres.length + ' selected).'
+      : 'Those cities are already selected.', 'ok');
+  }} catch (e) {{ say(e.message, 'bad'); }}
+  finally {{ updateLocAddButton(); }}
+}});
+combo($('where'), $('where-opts'), (q, show) => {{  // cities matching q (or scoped by continent/country)
   clearTimeout(timer);
   timer = setTimeout(async () => {{
     try {{
-      const r = await api('GET', '/api/v1/cities?q=' + encodeURIComponent(q)); if (!r.ok) return;
+      const r = await api('GET', '/api/v1/cities?q=' + encodeURIComponent(q) + locFilterParams()); if (!r.ok) return;
       const found = await r.json();
       if (q === $('where').value.trim() && document.activeElement === $('where')) show(found);  // else a newer lookup is coming
     }} catch (e) {{ say(e.message, 'bad'); }}
   }}, 120);
 }}, c => {{ if (!wheres.some(w => w.label === c.label)) wheres.push(c); tags($('wheres'), wheres); }});
+loadLocations();
+(function () {{  // pre-select default business types on first load
+  const defaults = ['Coffee Shops', 'Italian Restaurants', 'Plumbers', 'Digital Marketing Agencies', 'Fitness Centers'];
+  for (const t of defaults) {{ if (!whats.includes(t)) whats.push(t); }}
+  tags($('whats'), whats);
+}})();
 $('f').addEventListener('submit', async ev => {{
   ev.preventDefault();
   for (const box of [$('what'), $('where')]) if (box.value.trim()) {{ box.focus();
@@ -617,7 +853,7 @@ $('f').addEventListener('submit', async ev => {{
         keywords, lang: $('lang').value.trim().toLowerCase(), country: $('country').value.trim().toLowerCase() || c.country.toLowerCase(),
         lat: c.lat, lon: c.lon, zoom: +$('zoom').value || 15, depth: +$('depth').value, max_time: +$('max_time').value,
         email: $('email').checked, socials: $('socials').checked, browser_sites: $('browser-sites').checked, verify_emails: $('verify').checked,
-        reviews_max: +$('reviews').value || 0}};
+        has_contact: $('has-contact').checked, reviews_max: +$('reviews').value || 0}};
       if (proxies.length) body.proxies = proxies;
       const r = await api('POST', '/api/v1/jobs', body), d = await r.json();
       if (!r.ok) return say('Not started' + (started ? ' after ' + started + ' job(s)' : '') + ': ' + d.message, 'bad');
@@ -767,20 +1003,29 @@ class Handler(BaseHTTPRequestHandler):
             return _REPLIED
 
     def download(self, jid, query=""):
-        data = self.server.store.read_csv(jid) if JOB_ID.match(jid or "") else None
-        name = file_name(self.server.store.get(jid) if data is not None else None, jid or "")
+        job = self.server.store.get(jid) if JOB_ID.match(jid or "") else None
+        data = self.server.store.read_csv(jid) if job else None
+        name = file_name(job if data is not None else None, jid or "")
         if data is None:
             return self.fail(404, "no results for this job (yet)")
-        fmt = urllib.parse.parse_qs(query).get("format", ["csv"])[0]
+        qs = urllib.parse.parse_qs(query)
+        fmt = qs.get("format", ["csv"])[0]
+        want_contact = qs.get("has_contact", [""])[0].lower() in ("1", "true", "yes") or bool(
+            (job or {}).get("Data", {}).get("has_contact")
+        )
         if fmt == "json":  # the same rows, every value a string, as in the CSV
+            if want_contact:
+                data = jobs.filter_contact_csv(data)
             rows = list(csv.DictReader(io.StringIO(data.decode("utf-8", "replace"))))
             return self.reply(200, json.dumps(rows, ensure_ascii=False).encode(), "application/json; charset=utf-8",
                               [("Content-Disposition", f'attachment; filename="{name}.json"')])
         if fmt == "leads":
-            return self.reply(200, jobs.leads_csv(data), "text/csv; charset=utf-8",
+            return self.reply(200, jobs.leads_csv(data, has_contact_only=want_contact), "text/csv; charset=utf-8",
                               [("Content-Disposition", f'attachment; filename="{name}-leads.csv"')])
         if fmt != "csv":
             return self.fail(400, "format must be csv, leads or json")
+        if want_contact:
+            data = jobs.filter_contact_csv(data)
         self.reply(200, jobs.guard_csv(data), "text/csv; charset=utf-8",  # a spreadsheet opens it: no formulas
                    [("Content-Disposition", f'attachment; filename="{name}.csv"')])
 
@@ -805,7 +1050,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, docs_page(nonce).encode(), "text/html; charset=utf-8",
                               [("Content-Security-Policy", csp)])
         if path == "/api/v1/cities":
-            return self.reply(200, find_cities(urllib.parse.parse_qs(query).get("q", [""])[0][:100]))
+            qs = urllib.parse.parse_qs(query)
+            q = qs.get("q", [""])[0][:100]
+            country = qs.get("country", [""])[0][:500]
+            continent = qs.get("continent", [""])[0][:60]
+            try:
+                limit = int(qs.get("limit", ["20"])[0])
+            except ValueError:
+                limit = 20
+            spread = qs.get("spread", [""])[0].lower() in ("1", "true", "yes")
+            return self.reply(200, find_cities(q, limit=limit, country=country, continent=continent, spread=spread))
+        if path == "/api/v1/locations":
+            return self.reply(200, location_catalog())
         if path == "/api/openapi.json":
             return self.reply(200, OPENAPI)
         if path == "/":

@@ -1358,6 +1358,7 @@ class ApiKeyDocs(Server):
         self.assertEqual(self.call("GET", "/api/openapi.json")[0], 200)
         self.assertEqual(self.call("GET", "/api/v1/jobs/00000000-0000-0000-0000-000000000000/download")[0], 401)
         self.assertEqual(self.call("GET", "/api/v1/cities?q=austin")[0], 401)
+        self.assertEqual(self.call("GET", "/api/v1/locations")[0], 401)
 
 
 class Presets(Server):
@@ -1400,6 +1401,74 @@ class Presets(Server):
         self.assertEqual(self.cities("shanghai")[0]["label"], "Shanghai, CN")  # region == name: said once
         self.assertEqual(self.cities("no such place xq"), [])
         self.assertLessEqual(len(self.cities("s")), 20)
+        # country and continent queries in Where + scoped filters + /api/v1/locations
+        austria = self.cities("austria")
+        self.assertEqual(austria[0]["country"], "AT")
+        self.assertEqual(austria[0]["label"], "Vienna, State of Vienna, AT")
+        austr = self.cities("austr")
+        self.assertTrue(any(c["country"] == "AT" for c in austr))
+        self.assertTrue(any(c["country"] == "AU" for c in austr))
+        self.assertEqual(self.cities("germany")[0]["country"], "DE")
+        europe = self.cities("europe")
+        self.assertEqual(len(europe), 20)
+        self.assertGreater(len({c["country"] for c in europe}), 5)
+        code, body, _ = self.call("GET", "/api/v1/cities?country=AT&limit=5")
+        self.assertEqual(code, 200)
+        at5 = json.loads(body)
+        self.assertEqual(len(at5), 5)
+        self.assertTrue(all(c["country"] == "AT" for c in at5))
+        code, body, _ = self.call("GET", "/api/v1/cities?continent=Europe&limit=12")
+        self.assertEqual(code, 200)
+        eu12 = json.loads(body)
+        self.assertEqual(len(eu12), 12)
+        self.assertGreater(len({c["country"] for c in eu12}), 5)
+        code, body, _ = self.call("GET", "/api/v1/locations")
+        self.assertEqual(code, 200)
+        catalog = json.loads(body)
+        self.assertIn("Europe", [c["name"] for c in catalog["continents"]])
+        at_entry = [c for c in catalog["countries"] if c["code"] == "AT"]
+        self.assertEqual(len(at_entry), 1)
+        self.assertEqual((at_entry[0]["name"], at_entry[0]["continent"]), ("Austria", "Europe"))
+        self.assertGreater(at_entry[0]["cities"], 1000)
+
+    def test_ui_has_location_pickers(self):
+        ui = self.call("GET", "/")[1].decode()
+        for el in ('id="loc-continent"', 'id="loc-country"', 'id="loc-count"', 'id="loc-add"', 'id="wheres-clear"',
+                   '/api/v1/locations', 'id="has-contact"', "has_contact: $('has-contact').checked"):
+            self.assertIn(el, ui)
+
+    def test_has_contact_download_and_job_filter(self):
+        # API download ?has_contact=1 filters out rows with neither phone nor real email (across leads/csv/json).
+        jid = json.loads(self.call("POST", "/api/v1/jobs", dict(GOOD))[1])["id"]
+        cols = jobs.fields({})
+        rows = [
+            dict(jobs.to_row(place(1, phone="+1 555-0101", website=""), "k")),  # phone only, no website -> keep
+            dict(jobs.to_row(place(2, phone="", website="https://okcafe.com"), "k"), emails="hi@okcafe.com"),  # email only -> keep
+            dict(jobs.to_row(place(3, phone="", website="https://junk.example"), "k"), emails="a@b.wixpress.com"),  # junk only -> drop
+            dict(jobs.to_row(place(4, phone="", website=""), "k")),  # neither -> drop
+        ]
+        self.store.append(jid, rows, cols)
+        leads_out = list(csv.DictReader(io.StringIO(self.call("GET", f"/api/v1/jobs/{jid}/download?format=leads&has_contact=1")[1].decode())))
+        self.assertEqual([r["title"] for r in leads_out], ["Biz 1", "Biz 2"])
+        csv_out = list(csv.DictReader(io.StringIO(self.call("GET", f"/api/v1/jobs/{jid}/download?has_contact=1")[1].decode())))
+        self.assertEqual([r["title"] for r in csv_out], ["Biz 1", "Biz 2"])
+        json_out = json.loads(self.call("GET", f"/api/v1/jobs/{jid}/download?format=json&has_contact=1")[1])
+        self.assertEqual([r["title"] for r in json_out], ["Biz 1", "Biz 2"])
+        # Default (no flag) still returns all 4 rows for backwards compatibility.
+        self.assertEqual(len(json.loads(self.call("GET", f"/api/v1/jobs/{jid}/download?format=json")[1])), 4)
+        # Job created with has_contact=true automatically filters at finish time.
+        self.store.delete(jid)
+        self.assertTrue(jobs.validate(dict(GOOD, has_contact=True))[1]["has_contact"])
+        self.assertFalse(jobs.validate(dict(GOOD))[1]["has_contact"])
+        RESULTS["cafes in Austin"] = ([
+            place(10, phone="+1 555-0110", website=""),
+            place(11, phone="", website=""),
+        ], "end")
+        j2 = self.store.create("hc", jobs.validate(dict(GOOD, has_contact=True))[1])
+        self.worker.run_job(self.store.claim())
+        done_rows = self.store.read_rows(j2)
+        self.assertEqual([r["title"] for r in done_rows], ["Biz 10"])
+        self.assertEqual(self.store.get(j2)["Progress"]["places"], 1)
 
     def test_data(self):
         self.assertEqual(len({t.lower() for t in serve.TYPES}), len(serve.TYPES))  # no duplicate business types
