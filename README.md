@@ -15,11 +15,11 @@
 
 A local, open-source Google Maps lead-generation scraper with **zero API keys**, **zero required `pip` installs**, a **Web UI**, a **CLI**, and a **local REST API**. Runs directly on your machine using Python's standard library and your installed Chrome, Edge, Brave, or Chromium (or optional Docker).
 
-> **Launch video:** [Watch the 20s walkthrough (`brag-output/brag.mp4`)](brag-output/brag.mp4)
+> **Launch video:** [Watch the looping walkthrough (`brag-output/brag.gif`)](brag-output/brag.gif)
 
 <p align="center">
-  <a href="brag-output/brag.mp4">
-    <img src="brag-output/brag.jpg" alt="Google Maps Scraper Kit — 20s walkthrough" width="100%">
+  <a href="brag-output/brag.gif">
+    <img src="brag-output/brag.gif" alt="Google Maps Scraper Kit — looping walkthrough" width="100%">
   </a>
 </p>
 
