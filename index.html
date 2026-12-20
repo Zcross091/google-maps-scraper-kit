@@ -1,0 +1,667 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f3ee">
+  <meta name="description" content="Google Maps Scraper Kit — local Google Maps lead generation with zero API keys or SaaS credits.">
+  <title>Google Maps Scraper Kit</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%230b7a5b' d='M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      --paper: #f5f3ee;
+      --sheet: #fffdf8;
+      --ink: #17191c;
+      --soft: #5b5f66;
+      --rule: #dcd8ce;
+      --go: #0b7a5b;
+      --go-soft: #e5f1eb;
+      --serif: Georgia, "Iowan Old Style", "Times New Roman", serif;
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background:
+        linear-gradient(rgba(23, 25, 28, .025) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(23, 25, 28, .025) 1px, transparent 1px),
+        var(--paper);
+      background-size: 32px 32px;
+      color: var(--ink);
+      font: 16px/1.55 var(--sans);
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; }
+    button, a { -webkit-tap-highlight-color: transparent; }
+
+    .shell { width: min(1160px, calc(100% - 40px)); margin-inline: auto; }
+    .topbar {
+      height: 76px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--rule);
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      font-weight: 800;
+      letter-spacing: -.02em;
+    }
+    .brand-mark {
+      width: 34px;
+      height: 34px;
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--ink);
+      border-radius: 50%;
+      background: var(--sheet);
+    }
+    .brand-mark svg { width: 18px; }
+    nav { display: flex; align-items: center; gap: 28px; }
+    nav a {
+      text-decoration: none;
+      color: var(--soft);
+      font-size: 14px;
+      font-weight: 700;
+    }
+    nav a:hover { color: var(--go); }
+    .nav-button {
+      min-height: 40px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 13px;
+      border: 1px solid var(--ink);
+      border-radius: 8px;
+      color: var(--ink) !important;
+      background: var(--sheet);
+    }
+
+    .hero {
+      min-height: 550px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      align-items: center;
+      gap: 58px;
+      padding: 72px 0 64px;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      margin: 0 0 22px;
+      color: var(--go);
+      font: 800 12px/1 var(--mono);
+      letter-spacing: .12em;
+      text-transform: uppercase;
+    }
+    .eyebrow::before {
+      content: "";
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--go);
+      box-shadow: 0 0 0 5px var(--go-soft);
+    }
+    h1 {
+      max-width: 650px;
+      margin: 0;
+      font: 700 clamp(52px, 7vw, 88px)/.93 var(--serif);
+      letter-spacing: -.055em;
+    }
+    .hero-copy {
+      max-width: 560px;
+      margin: 28px 0 30px;
+      color: var(--soft);
+      font-size: clamp(18px, 2vw, 21px);
+      line-height: 1.55;
+    }
+    .hero-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+    .button {
+      min-height: 50px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      padding: 11px 18px;
+      border: 1px solid var(--ink);
+      border-radius: 9px;
+      background: var(--sheet);
+      text-decoration: none;
+      font-weight: 800;
+      transition: transform .15s, box-shadow .15s, background .15s;
+    }
+    .button:hover { transform: translateY(-2px); box-shadow: 0 7px 0 rgba(23,25,28,.08); }
+    .button.primary {
+      border-color: var(--go);
+      background: var(--go);
+      color: white;
+    }
+    .button svg { width: 18px; height: 18px; }
+
+    .hero-proof {
+      position: relative;
+      min-height: 430px;
+    }
+    .product-card {
+      position: absolute;
+      right: 0;
+      top: 18px;
+      width: min(520px, 100%);
+      overflow: hidden;
+      border: 1px solid var(--ink);
+      border-radius: 16px;
+      background: var(--sheet);
+      box-shadow: 14px 14px 0 var(--ink);
+      transform: rotate(1.5deg);
+    }
+    .window-bar {
+      height: 44px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 0 14px;
+      border-bottom: 1px solid var(--rule);
+    }
+    .window-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--rule); }
+    .window-dot:first-child { background: var(--go); }
+    .window-url {
+      margin-left: 7px;
+      color: var(--soft);
+      font: 12px var(--mono);
+    }
+    .mini-ui { padding: 20px; }
+    .mini-ui h2 {
+      margin: 0 0 16px;
+      font: 700 21px var(--serif);
+    }
+    .mini-search {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .mini-field {
+      min-height: 70px;
+      padding: 10px 12px;
+      border: 1px solid var(--rule);
+      border-radius: 9px;
+    }
+    .mini-label {
+      display: block;
+      margin-bottom: 7px;
+      color: var(--soft);
+      font-size: 10px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: .08em;
+    }
+    .mini-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+    .mini-pill {
+      padding: 4px 7px;
+      border: 1px solid var(--rule);
+      border-radius: 999px;
+      background: var(--paper);
+      font-size: 10px;
+    }
+    .mini-pill.active {
+      border-color: var(--go);
+      background: var(--go-soft);
+      color: var(--go);
+      font-weight: 800;
+    }
+    .mini-results {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .mini-stat {
+      min-height: 64px;
+      padding: 10px;
+      border-radius: 8px;
+      background: var(--paper);
+    }
+    .mini-stat strong { display: block; font: 700 20px var(--serif); }
+    .mini-stat span { color: var(--soft); font-size: 10px; }
+
+    .ticker {
+      overflow: hidden;
+      border-block: 1px solid var(--rule);
+      background: var(--sheet);
+    }
+    .ticker-track {
+      min-height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: space-around;
+      gap: 24px;
+      width: min(1160px, calc(100% - 40px));
+      margin-inline: auto;
+      color: var(--soft);
+      font: 700 13px var(--mono);
+      letter-spacing: .04em;
+    }
+    .ticker-track b { color: var(--ink); }
+
+    section { padding: 92px 0; }
+    .section-heading {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 40px;
+      align-items: end;
+      margin-bottom: 34px;
+    }
+    .kicker {
+      color: var(--go);
+      font: 800 12px var(--mono);
+      letter-spacing: .12em;
+      text-transform: uppercase;
+    }
+    h2 {
+      margin: 8px 0 0;
+      font: 700 clamp(38px, 5vw, 58px)/1 var(--serif);
+      letter-spacing: -.045em;
+    }
+    .section-heading p {
+      max-width: 520px;
+      margin: 0;
+      color: var(--soft);
+      font-size: 18px;
+    }
+
+    .feature-grid {
+      display: grid;
+      grid-template-columns: repeat(12, 1fr);
+      gap: 14px;
+    }
+    .feature {
+      grid-column: span 4;
+      min-height: 250px;
+      display: flex;
+      flex-direction: column;
+      padding: 26px;
+      border: 1px solid var(--rule);
+      border-radius: 14px;
+      background: var(--sheet);
+    }
+    .feature.wide { grid-column: span 8; }
+    .feature-icon {
+      width: 42px;
+      height: 42px;
+      display: grid;
+      place-items: center;
+      margin-bottom: 44px;
+      border-radius: 50%;
+      background: var(--go-soft);
+      color: var(--go);
+      font: 800 14px var(--mono);
+    }
+    .feature h3 { margin: 0 0 8px; font: 700 24px var(--serif); }
+    .feature p { margin: 0; color: var(--soft); }
+    .feature code {
+      margin-top: auto;
+      padding-top: 18px;
+      color: var(--go);
+      font: 700 12px var(--mono);
+    }
+
+    .demo-section { padding-top: 30px; }
+    .demo-frame {
+      padding: 12px;
+      border: 1px solid var(--ink);
+      border-radius: 18px;
+      background: var(--sheet);
+      box-shadow: 10px 10px 0 var(--ink);
+    }
+    .demo-frame img {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 8px;
+    }
+
+    .workflow {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      border: 1px solid var(--rule);
+      border-radius: 14px;
+      background: var(--sheet);
+      overflow: hidden;
+    }
+    .step {
+      min-height: 220px;
+      padding: 24px;
+      border-right: 1px solid var(--rule);
+    }
+    .step:last-child { border-right: 0; }
+    .step-number {
+      display: block;
+      color: var(--go);
+      font: 800 12px var(--mono);
+    }
+    .step h3 { margin: 48px 0 8px; font: 700 20px var(--serif); }
+    .step p { margin: 0; color: var(--soft); font-size: 14px; }
+
+    .start-grid {
+      display: grid;
+      grid-template-columns: .75fr 1.25fr;
+      gap: 14px;
+    }
+    .start-card {
+      min-height: 300px;
+      padding: 28px;
+      border: 1px solid var(--rule);
+      border-radius: 14px;
+      background: var(--sheet);
+    }
+    .start-card h3 { margin: 0 0 18px; font: 700 25px var(--serif); }
+    .start-card p { color: var(--soft); }
+    .code-block {
+      position: relative;
+      margin-top: 18px;
+      border: 1px solid var(--ink);
+      border-radius: 10px;
+      background: var(--ink);
+      color: var(--paper);
+      overflow: hidden;
+    }
+    .code-block pre {
+      margin: 0;
+      padding: 22px;
+      overflow-x: auto;
+      font: 14px/1.8 var(--mono);
+    }
+    .copy-button {
+      position: absolute;
+      right: 8px;
+      top: 8px;
+      min-height: 34px;
+      border: 1px solid rgba(255,255,255,.22);
+      border-radius: 7px;
+      background: rgba(255,255,255,.08);
+      color: white;
+      cursor: pointer;
+      font: 700 11px var(--mono);
+    }
+
+    footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 24px;
+      min-height: 120px;
+      border-top: 1px solid var(--rule);
+      color: var(--soft);
+      font-size: 14px;
+    }
+    footer strong { color: var(--ink); }
+    .footer-links { display: flex; gap: 18px; }
+    .footer-links a { text-decoration-thickness: 1px; text-underline-offset: 4px; }
+
+    @media (max-width: 900px) {
+      nav a:not(.nav-button) { display: none; }
+      .hero { grid-template-columns: 1fr; gap: 28px; padding-top: 52px; }
+      .hero-proof { min-height: 400px; }
+      .product-card { position: relative; margin-inline: auto; transform: none; }
+      .section-heading { grid-template-columns: 1fr; }
+      .feature { grid-column: span 6; }
+      .feature.wide { grid-column: span 12; }
+      .workflow { grid-template-columns: repeat(2, 1fr); }
+      .step:nth-child(2) { border-right: 0; }
+      .step:nth-child(-n+2) { border-bottom: 1px solid var(--rule); }
+      .start-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 600px) {
+      .shell { width: min(100% - 28px, 1160px); }
+      .topbar { height: 68px; }
+      .brand { font-size: 14px; }
+      .nav-button { min-height: 38px; }
+      .hero { min-height: auto; padding: 42px 0 52px; }
+      h1 { font-size: 54px; }
+      .hero-proof { min-height: 330px; }
+      .product-card { box-shadow: 8px 8px 0 var(--ink); }
+      .mini-search { grid-template-columns: 1fr; }
+      .mini-field:first-child { display: none; }
+      .mini-results { grid-template-columns: repeat(3, 1fr); }
+      .ticker-track { width: calc(100% - 28px); justify-content: flex-start; overflow-x: hidden; white-space: nowrap; }
+      .ticker-track span:nth-child(n+4) { display: none; }
+      section { padding: 68px 0; }
+      .feature-grid { display: block; }
+      .feature { min-height: 220px; margin-bottom: 12px; }
+      .feature-icon { margin-bottom: 30px; }
+      .workflow { display: block; }
+      .step { min-height: 190px; border-right: 0; border-bottom: 1px solid var(--rule); }
+      .step:last-child { border-bottom: 0; }
+      .step h3 { margin-top: 32px; }
+      .start-card { padding: 20px; }
+      footer { align-items: flex-start; flex-direction: column; justify-content: center; padding: 28px 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      .button { transition: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="shell topbar">
+    <a class="brand" href="#" aria-label="Google Maps Scraper Kit home">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M12 2.5A7.5 7.5 0 0 0 4.5 10c0 5.6 7.5 11.5 7.5 11.5S19.5 15.6 19.5 10A7.5 7.5 0 0 0 12 2.5Z" fill="currentColor"/><circle cx="12" cy="10" r="3" fill="#fffdf8"/></svg>
+      </span>
+      <span>Google Maps Scraper Kit</span>
+    </a>
+    <nav aria-label="Primary navigation">
+      <a href="#features">Features</a>
+      <a href="#workflow">Workflow</a>
+      <a class="nav-button" href="https://github.com/Zcross091/google-maps-scraper-kit" target="_blank" rel="noreferrer">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.67 0 8.2c0 3.62 2.29 6.69 5.47 7.78.4.08.55-.18.55-.39 0-.19-.01-.83-.01-1.5-2.01.38-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.5 7.5 0 0 1 8 4.95c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.74.54 1.49 0 1.07-.01 1.93-.01 2.2 0 .21.15.47.55.39A8.2 8.2 0 0 0 16 8.2C16 3.67 12.42 0 8 0Z"/></svg>
+        Star on GitHub
+      </a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="shell hero">
+      <div>
+        <p class="eyebrow">Local-first lead generation</p>
+        <h1>No API keys.<br>No SaaS credits.</h1>
+        <p class="hero-copy">Turn Google Maps into clean, contactable business leads — on your own machine, with a Web UI, CLI, REST API, and MCP server.</p>
+        <div class="hero-actions">
+          <a class="button primary" href="#get-started">
+            Get started
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </a>
+          <a class="button" href="brag-output/brag.gif">Watch walkthrough</a>
+        </div>
+      </div>
+
+      <div class="hero-proof" aria-label="Google Maps Scraper Kit interface preview">
+        <div class="product-card">
+          <div class="window-bar">
+            <span class="window-dot"></span><span class="window-dot"></span><span class="window-dot"></span>
+            <span class="window-url">localhost:8080</span>
+          </div>
+          <div class="mini-ui">
+            <h2>New search</h2>
+            <div class="mini-search">
+              <div class="mini-field">
+                <span class="mini-label">What</span>
+                <div class="mini-pills">
+                  <span class="mini-pill active">Coffee shops</span>
+                  <span class="mini-pill">Plumbers</span>
+                  <span class="mini-pill">Dental</span>
+                </div>
+              </div>
+              <div class="mini-field">
+                <span class="mini-label">Where</span>
+                <div class="mini-pills">
+                  <span class="mini-pill active">Europe</span>
+                  <span class="mini-pill active">Austria</span>
+                  <span class="mini-pill">Vienna</span>
+                </div>
+              </div>
+            </div>
+            <div class="mini-results">
+              <div class="mini-stat"><strong>246</strong><span>Countries</span></div>
+              <div class="mini-stat"><strong>7</strong><span>Continents</span></div>
+              <div class="mini-stat"><strong>8</strong><span>Lead fields</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="ticker" aria-label="Project highlights">
+      <div class="ticker-track">
+        <span><b>100%</b> local</span>
+        <span><b>0</b> API keys</span>
+        <span><b>246</b> countries</span>
+        <span><b>7</b> continents</span>
+        <span><b>8</b> lead fields</span>
+      </div>
+    </div>
+
+    <section id="features" class="shell">
+      <div class="section-heading">
+        <div>
+          <span class="kicker">Built for real lead work</span>
+          <h2>Find, filter, export.</h2>
+        </div>
+        <p>Everything from city discovery to deduplicated CSV export stays inside your workflow — and inside your machine.</p>
+      </div>
+
+      <div class="feature-grid">
+        <article class="feature wide">
+          <div class="feature-icon">246</div>
+          <h3>Pick anywhere</h3>
+          <p>Browse 7 continents and 246 countries. Search cities directly or bulk-add the top cities across a country or continent.</p>
+          <code>Web UI · Locations API · MCP</code>
+        </article>
+        <article class="feature">
+          <div class="feature-icon">@</div>
+          <h3>Contact enrichment</h3>
+          <p>Crawl websites for email addresses and six social profiles, then keep only leads with a phone or real email.</p>
+          <code>Email · Social · MX</code>
+        </article>
+        <article class="feature">
+          <div class="feature-icon">#</div>
+          <h3>Skip duplicates</h3>
+          <p>A global place-ID registry tracks every job, so repeat runs collect only leads you have not seen before.</p>
+          <code>Per-job toggle · registry.db</code>
+        </article>
+        <article class="feature wide">
+          <div class="feature-icon">CSV</div>
+          <h3>One-click export</h3>
+          <p>Merge all completed jobs into one deduplicated CSV. Download core leads, full raw fields, or JSON from the browser or API.</p>
+          <code>Download all CSV · REST API · CLI</code>
+        </article>
+      </div>
+    </section>
+
+    <section class="shell demo-section">
+      <div class="section-heading">
+        <div>
+          <span class="kicker">Twenty-second walkthrough</span>
+          <h2>See the whole flow.</h2>
+        </div>
+        <p>Pick a place, enable smart filters, and export one clean lead file.</p>
+      </div>
+      <div class="demo-frame">
+        <img src="brag-output/brag.gif" alt="Animated walkthrough of Google Maps Scraper Kit showing location selection, contact filters, and CSV export" width="1920" height="1080">
+      </div>
+    </section>
+
+    <section id="workflow" class="shell">
+      <div class="section-heading">
+        <div>
+          <span class="kicker">From search to lead file</span>
+          <h2>A simple working loop.</h2>
+        </div>
+        <p>Use the interface you prefer. The engine, filters, registry, and exports stay consistent across every surface.</p>
+      </div>
+      <div class="workflow">
+        <article class="step">
+          <span class="step-number">01 / CHOOSE</span>
+          <h3>Pick categories</h3>
+          <p>Select preloaded business types or add your own keywords.</p>
+        </article>
+        <article class="step">
+          <span class="step-number">02 / LOCATE</span>
+          <h3>Choose places</h3>
+          <p>Search a city or bulk-add countries and continents.</p>
+        </article>
+        <article class="step">
+          <span class="step-number">03 / FILTER</span>
+          <h3>Keep the useful rows</h3>
+          <p>Require phone or email and skip places already collected.</p>
+        </article>
+        <article class="step">
+          <span class="step-number">04 / EXPORT</span>
+          <h3>Download the leads</h3>
+          <p>Get one merged, deduplicated CSV or work through the API.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="get-started" class="shell">
+      <div class="section-heading">
+        <div>
+          <span class="kicker">Start locally</span>
+          <h2>Running in minutes.</h2>
+        </div>
+        <p>Python 3.9+ and Chrome, Edge, Brave, or Chromium are enough. Docker is also supported.</p>
+      </div>
+      <div class="start-grid">
+        <article class="start-card">
+          <h3>Open the local engine</h3>
+          <p>The Web UI launches on port 8080. Interactive API docs are available at <strong>/api/docs</strong>.</p>
+          <div class="code-block">
+            <button class="copy-button" type="button" data-copy="python3 scripts/engine.py start" aria-label="Copy start command">COPY</button>
+            <pre>python3 scripts/engine.py start</pre>
+          </div>
+        </article>
+        <article class="start-card">
+          <h3>Or scrape from the terminal</h3>
+          <p>Keep businesses with a phone or real email, while preserving local CSV output.</p>
+          <div class="code-block">
+            <button class="copy-button" type="button" data-copy='python3 scripts/scrape.py "dentists in Vienna" --city "Vienna, Austria" --depth 5 --has-contact --out vienna-dentists.csv' aria-label="Copy scrape command">COPY</button>
+            <pre>python3 scripts/scrape.py "dentists in Vienna" \\
+  --city "Vienna, Austria" --depth 5 \\
+  --has-contact --out vienna-dentists.csv</pre>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="shell">
+    <div><strong>Google Maps Scraper Kit</strong><br>AGPL-3.0 · Zcross091 Edition</div>
+    <div class="footer-links">
+      <a href="README.md">README</a>
+      <a href="SETUP.md">Setup</a>
+      <a href="https://github.com/Zcross091/google-maps-scraper-kit" target="_blank" rel="noreferrer">GitHub</a>
+    </div>
+  </footer>
+
+  <script>
+    document.querySelectorAll("[data-copy]").forEach((button) => {
+      button.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(button.dataset.copy);
+          const original = button.textContent;
+          button.textContent = "COPIED";
+          setTimeout(() => { button.textContent = original; }, 1400);
+        } catch (_) {
+          button.textContent = "SELECT";
+        }
+      });
+    });
+  </script>
+</body>
+</html>
