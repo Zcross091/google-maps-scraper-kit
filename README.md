@@ -13,7 +13,7 @@
   <img alt="Windows | macOS | Linux" src="https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux-supported-475569?style=flat-square">
 </p>
 
-A local, open-source Google Maps lead-generation scraper with **zero API keys**, **zero required `pip` installs**, a **Web UI**, a **CLI**, and a **local REST API**. Runs directly on your machine using Python's standard library and your installed Chrome, Edge, Brave, or Chromium (or optional Docker).
+A local, open-source **Google Maps scraper** for **B2B lead generation**. Extract local business names, phone numbers, emails, websites, ratings, review counts, and social profiles, then export leads to CSV — with **zero API keys**, **zero required `pip` installs**, a **Web UI**, a **CLI**, and a **local REST API**. Runs directly on your machine using Python's standard library and your installed Chrome, Edge, Brave, or Chromium (or optional Docker).
 
 > **Launch video:** [Watch the looping walkthrough (`brag-output/brag.gif`)](brag-output/brag.gif)
 
